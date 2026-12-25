@@ -6,7 +6,11 @@
 
 [English](README.md) · [فارسی](README.fa.md) · [简体中文](README.zh-CN.md) · **Español**
 
-**Un visor de fotos y vídeos privado y rápido para Windows 11, escrito en Rust.**
+**El sustituto privado e instantáneo de Fotos de Windows, escrito en Rust puro.**
+
+Visor y editor de fotos y vídeos para Windows 11. [♥ Apoyar](https://the-evilenor.vercel.app/support)
+
+[![Donate](https://img.shields.io/badge/%E2%99%A5%20donate-keep%20it%20free-ff4d6d?style=flat-square)](https://the-evilenor.vercel.app/support)
 
 ### [⬇ Descargar la última versión](https://github.com/Evilenor/Negah/releases/latest)
 
@@ -23,7 +27,9 @@
 - **Pensado para imágenes en movimiento:** pausa un GIF, APNG o WebP animado y avanza o retrocede fotograma a fotograma; también clips cortos sin sonido (con FFmpeg).
 - **Tamaño coherente:** todo se ajusta a la ventana; con `1` ves los píxeles reales.
 - **Edición integrada:** recortar, enderezar, ajustar, filtros, retoque, dibujo y cambio de tamaño.
-- **Pequeño y nativo:** un ejecutable de unos 9 MB con Direct2D. Sin Electron, sin .NET, sin servicios en segundo plano.
+- **Instantáneo:** un ejecutable nativo de menos de 10 MB (unos 4 MB de descarga) que decodifica por adelantado las imágenes vecinas.
+- **Rust puro:** el visor y la vista previa del Explorador están escritos por completo en Rust. Sin Electron, sin .NET, sin servicios en segundo plano.
+- **Sustituye a Fotos de Windows:** ver, presentación, recortar, ajustar, filtros, anotar, redimensionar e imprimir. No tiene biblioteca de fotos, sincronización en la nube, herramientas de IA ni recorte de vídeo.
 
 | Explorar | Editar |
 |---|---|

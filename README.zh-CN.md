@@ -6,7 +6,11 @@
 
 [English](README.md) · [فارسی](README.fa.md) · **简体中文** · [Español](README.es.md)
 
-**注重隐私、速度快的 Windows 11 照片与视频查看器，使用 Rust 编写。**
+**注重隐私、即开即看的 Windows “照片”替代品，纯 Rust 编写。**
+
+适用于 Windows 11 的照片与视频查看和编辑工具。[♥ 支持项目](https://the-evilenor.vercel.app/support)
+
+[![Donate](https://img.shields.io/badge/%E2%99%A5%20donate-keep%20it%20free-ff4d6d?style=flat-square)](https://the-evilenor.vercel.app/support)
 
 ### [⬇ 下载最新版本](https://github.com/Evilenor/Negah/releases/latest)
 
@@ -23,7 +27,9 @@
 - **动图控制：** GIF、APNG、动态 WebP 可暂停并前后逐帧查看；短的无声视频同样支持（需要 FFmpeg）。
 - **显示一致：** 无论大小都适应窗口，按 `1` 查看实际像素。
 - **内置编辑：** 裁剪、拉直、调色、滤镜、修饰、涂画、调整大小。
-- **小巧原生：** 单个约 9 MB 的可执行文件，使用 Direct2D 绘制，无 Electron、无 .NET、无后台服务。
+- **即开即看：** 原生可执行文件不到 10 MB（下载约 4 MB），预先解码相邻图片，方向键翻页无需等待。
+- **纯 Rust：** 查看器和资源管理器预览组件完全用 Rust 编写，无 Electron、无 .NET、无后台服务。
+- **可替代“照片”应用：** 日常查看、幻灯片、裁剪、调色、滤镜、标注、调整大小和打印都能完成；不提供照片库、云同步、AI 生成工具或视频剪辑。
 
 | 浏览 | 编辑 |
 |---|---|
