@@ -10,6 +10,7 @@
 
 Visor y editor de fotos y vídeos para Windows 11. [♥ Apoyar](https://the-evilenor.vercel.app/support)
 
+[![Build](https://img.shields.io/github/actions/workflow/status/Evilenor/Negah/build.yml?branch=main&style=flat-square&label=build)](https://github.com/Evilenor/Negah/actions/workflows/build.yml)
 [![Donate](https://img.shields.io/badge/%E2%99%A5%20donate-keep%20it%20free-ff4d6d?style=flat-square)](https://the-evilenor.vercel.app/support)
 
 ### [⬇ Descargar la última versión](https://github.com/Evilenor/Negah/releases/latest)

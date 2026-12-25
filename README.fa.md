@@ -10,6 +10,7 @@
 
 [♥ حمایت](https://the-evilenor.vercel.app/support) · [وب‌سایت](https://the-evilenor.vercel.app/)
 
+[![Build](https://img.shields.io/github/actions/workflow/status/Evilenor/Negah/build.yml?branch=main&style=flat-square&label=build)](https://github.com/Evilenor/Negah/actions/workflows/build.yml)
 [![Donate](https://img.shields.io/badge/%E2%99%A5%20donate-keep%20it%20free-ff4d6d?style=flat-square)](https://the-evilenor.vercel.app/support)
 
 <img src="docs/media/demo.webp" width="900" alt="ورق زدن عکس‌ها، زوم، فیلتر و حرکت فریم‌به‌فریم در GIF">
