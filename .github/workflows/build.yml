@@ -1,0 +1,74 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ hashFiles('Cargo.toml') }}
+      - name: Build (with test hooks)
+        run: cargo build --release --features testhooks
+      - name: Unit tests
+        timeout-minutes: 10
+        run: cargo test --release
+      - name: Clipboard and file-dialog tests (hidden desktop)
+        timeout-minutes: 5
+        run: cargo test --release -- --ignored --test-threads=1 copying_puts_the_picture a_file_dialog_is_hidden
+      - name: Sample pictures
+        run: |
+          pip install pillow --quiet
+          python tools/make_samples.py samples
+      - name: Decode and UI self-test
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          New-Item -ItemType Directory -Force test | Out-Null
+          Copy-Item target/release/negah.exe test/
+          Copy-Item Cargo.lock out/
+          $exe = "$PWD/test/negah.exe"
+          function Run($a) {
+            $p = Start-Process $exe -ArgumentList $a -PassThru
+            $null = $p.Handle
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "timeout: $a" }
+            $p.ExitCode
+          }
+          $code = Run @('--selftest', 'samples', 'out/selftest.txt')
+          Get-Content out/selftest.txt
+          foreach ($u in 'main', 'info', 'settings', 'menu', 'private', 'private-menu', 'private-settings', 'private-info') {
+            $r = Run @('--shot', "out/ui-$u.png", '--ui', $u, 'samples/photo.jpg')
+            "shot $u exit $r"
+          }
+          if ($code -ne 0) { throw "decode self-test failed" }
+      - name: Release build (no test hooks)
+        run: |
+          cargo build --release
+          Copy-Item target/release/negah.exe out/
+          Copy-Item target/release/negah_thumbs.dll out/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: negah
+          path: out/
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:GITHUB_REF_NAME 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            ./tools/package.ps1
+            $assets = (Get-ChildItem dist/release -File).FullName
+            gh release create $env:GITHUB_REF_NAME $assets --draft --title "Negah $env:GITHUB_REF_NAME" --notes-file "docs/release-notes/$env:GITHUB_REF_NAME.md"
+          }
+          exit 0

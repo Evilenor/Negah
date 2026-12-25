@@ -1,0 +1,778 @@
+//! Immediate-mode Fluent UI. Every control registers its hit box as it is drawn,
+//! so what you see and what you click can never drift apart. All sizes are physical pixels.
+use crate::{app::*, chrome::*, decode, editor, gfx::*, theme::*};
+use windows::{
+    Foundation::Numerics::Matrix3x2,
+    Win32::{
+        Foundation::RECT,
+        Graphics::Direct2D::*,
+        UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::GetClientRect},
+    },
+};
+
+pub const TITLE_H: f32 = 48.0;
+pub const STATUS_H: f32 = 44.0;
+const FILM_H: f32 = 80.0;
+const PANEL_W: f32 = 320.0;
+pub const CAPTION_W: f32 = 46.0;
+/// Below this window height the filmstrip would crowd out the picture.
+pub const FILM_MIN_H: f32 = 480.0;
+
+pub unsafe fn scale_factor(a: &App) -> f32 {
+    GetDpiForWindow(a.hwnd) as f32 / 96.0
+}
+
+pub fn hot(a: &App, r: &Rect) -> bool {
+    contains(r, a.mouse.0, a.mouse.1)
+}
+pub fn hit(a: &mut App, r: Rect, cmd: Cmd, tip: &'static str) {
+    a.hits.push(Hit { r, cmd, tip });
+}
+
+pub unsafe fn button(a: &mut App, k: f32, r: Rect, glyph: u16, cmd: Cmd, tip: &'static str, active: bool, fg: Color) {
+    if hot(a, &r) {
+        a.gfx.round(r, 4.0 * k, a.theme.hover);
+    } else if active {
+        a.gfx.round(r, 4.0 * k, a.theme.press);
+    }
+    a.gfx.icon(glyph, r, 16.0 * k, if active { a.theme.accent } else { fg });
+    hit(a, r, cmd, tip);
+}
+
+pub unsafe fn pill(a: &mut App, k: f32, r: Rect, label: &str, cmd: Cmd, primary: bool) {
+    let fill = if primary { a.theme.accent } else { a.theme.surface };
+    a.gfx.round(r, 4.0 * k, fill);
+    if hot(a, &r) {
+        a.gfx.round(r, 4.0 * k, a.theme.hover);
+    }
+    if !primary {
+        a.gfx.border(r, 4.0 * k, a.theme.stroke, 1.0);
+    }
+    let c = if primary { a.theme.on_accent } else { a.theme.text };
+    a.gfx.text(label, r, 14.0 * k, c, Align::Center);
+    hit(a, r, cmd, "");
+}
+
+/// Track with a thumb; returns nothing, the caller keeps the rect for dragging.
+pub unsafe fn slider(a: &App, k: f32, r: Rect, t: f32, track: Color) {
+    let cy = ((r.top + r.bottom) / 2.0).round();
+    let x = r.left + width(&r) * t.clamp(0.0, 1.0);
+    a.gfx.round(rect(r.left, cy - 2.0 * k, width(&r), 4.0 * k), 2.0 * k, track);
+    a.gfx.round(rect(r.left, cy - 2.0 * k, x - r.left, 4.0 * k), 2.0 * k, a.theme.accent);
+    a.gfx.circle(x, cy, 7.0 * k, a.theme.accent);
+}
+
+fn time_text(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+pub const ZOOM_MIN: f32 = 0.05;
+pub const ZOOM_MAX: f32 = 16.0;
+
+/// Draws one frame. Returns false if the GPU device was lost.
+pub unsafe fn render(a: &mut App, capture: Option<&std::path::Path>) -> bool {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(a.hwnd, &mut rc);
+    let (wpx, hpx) = (rc.right.max(1) as u32, rc.bottom.max(1) as u32);
+    if a.gfx.resize(wpx, hpx).is_err() {
+        return false;
+    }
+    let (w, h) = (wpx as f32, hpx as f32);
+    let k = scale_factor(a);
+    a.gfx.corner = a.theme.round;
+    a.hits.clear();
+    a.sliders.clear();
+    if let Some(e) = a.editor.as_mut().filter(|e| e.dirty) {
+        a.edited = Some(std::sync::Arc::new(editor::render(&e.proxy, &e.look)));
+        a.bmp = None;
+        e.dirty = false;
+    }
+    a.seek_bar = rect(0.0, 0.0, 0.0, 0.0);
+    a.volume_bar = a.seek_bar;
+    a.zoom_bar = a.seek_bar;
+    a.panel_box = a.seek_bar;
+    a.overflow.clear();
+
+    let chrome = !a.full;
+    let top = if chrome { (TITLE_H * k).round() } else { 0.0 };
+    let editing = a.editor.is_some();
+    let bottom = if chrome && !editing { (STATUS_H * k).round() } else { 0.0 };
+    let film = if chrome && !editing && a.film && a.files.len() > 1 && h >= FILM_MIN_H * k { (FILM_H * k).round() } else { 0.0 };
+    let side = if chrome && (editing || a.info && !a.files.is_empty()) { (w * 0.36).clamp(260.0 * k, PANEL_W * k).min(w * 0.55).round() } else { 0.0 };
+    a.canvas = rect(0.0, top, w - side, (h - top - bottom - film).max(1.0));
+
+    a.gfx.dc.BeginDraw();
+    a.gfx.dc.SetTransform(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 });
+    let back = if a.full { BLACK } else { a.theme.canvas };
+    a.gfx.dc.Clear(Some(&back));
+
+    canvas(a, k);
+    if chrome {
+        title_bar(a, k, w);
+        if !editing {
+            status_bar(a, k, w, h - bottom);
+        }
+        if film > 0.0 {
+            filmstrip(a, k, rect(0.0, h - bottom - film, w, film));
+        }
+        if editing {
+            edit_panel(a, k, rect(w - side, top, side, h - top));
+        } else if side > 0.0 {
+            info_panel(a, k, rect(w - side, top, side, h - top - bottom - film));
+        }
+    }
+    if a.full && (!a.clip || a.reel()) && a.editor.is_none() && !a.files.is_empty() {
+        full_bar(a, k, w, h);
+    }
+    if a.settings {
+        settings(a, k, w, h);
+    }
+    if a.rename.is_some() {
+        rename_box(a, k, w, h);
+    }
+    if a.resize.is_some() {
+        crate::resize::draw(a, k, w, h);
+    }
+    flyout(a, k, w, h);
+    toast(a, k);
+    tooltip(a, k, w, h);
+
+    if a.gfx.dc.EndDraw(None, None).is_err() {
+        return false;
+    }
+    if let Some(out) = capture {
+        if let Ok((px, cw, ch)) = a.gfx.capture() {
+            if let Some(img) = image::RgbImage::from_raw(cw, ch, px) {
+                let _ = img.save(out);
+            }
+        }
+    }
+    if a.image().is_some() || a.peek().is_some() || a.video.as_ref().is_some_and(|v| v.position() > 0.0) {
+        crate::picture_shown();
+    }
+    a.gfx.present()
+}
+
+/// Full screen has no bars, so zoom and navigation float in while the mouse moves.
+unsafe fn full_bar(a: &mut App, k: f32, w: f32, h: f32) {
+    let b = (36.0 * k).round();
+    let label = (60.0 * k).round();
+    let (pw, ph) = (b * 6.0 + label + 16.0 * k, b + 12.0 * k);
+    let pill = rect(((w - pw) / 2.0).round(), (h - ph - 24.0 * k).round(), pw.round(), ph);
+    if a.last_move.elapsed().as_secs_f32() >= 2.5 && !hot(a, &pill) {
+        return;
+    }
+    a.gfx.round(pill, 8.0 * k, alpha(BLACK, 0.72));
+    hit(a, pill, Cmd::Block, "");
+    let y = pill.top + (6.0 * k).round();
+    let mut x = pill.left + (8.0 * k).round();
+    let (glyph, fit, tip) = if a.zoom.is_none() { (2, Cmd::Actual, "Actual size (1)") } else { (0xE9A6, Cmd::Fit, "Zoom to fit (0)") };
+    button(a, k, rect(x, y, b, b), 0xE76B, Cmd::Prev, "Previous (Left)", false, WHITE);
+    x += b;
+    button(a, k, rect(x, y, b, b), 0xE71F, Cmd::ZoomOut, "Zoom out (-)", false, WHITE);
+    x += b;
+    let percent = format!("{:.0}%", a.scale_now * 100.0);
+    a.gfx.text(&percent, rect(x, y, label, b), 13.0 * k, WHITE, Align::Center);
+    x += label;
+    for (glyph, cmd, tip) in [(0xE8A3, Cmd::ZoomIn, "Zoom in (+)"), (glyph, fit, tip), (0xE73F, Cmd::Full, "Exit full screen (Esc)"), (0xE76C, Cmd::Next, "Next (Right)")] {
+        button(a, k, rect(x, y, b, b), glyph, cmd, tip, false, WHITE);
+        x += b;
+    }
+}
+
+unsafe fn canvas(a: &mut App, k: f32) {
+    let c = a.canvas;
+    let fg2 = if a.full { alpha(WHITE, 0.75) } else { a.theme.text2 };
+    let fg = if a.full { WHITE } else { a.theme.text };
+    let (cx, cy) = (((c.left + c.right) / 2.0).round(), ((c.top + c.bottom) / 2.0).round());
+    if a.files.is_empty() {
+        a.gfx.icon(0xE91B, rect(cx - 40.0 * k, cy - 110.0 * k, 80.0 * k, 80.0 * k), 56.0 * k, a.theme.text3);
+        a.gfx.bold("Open a photo or video", rect(c.left, cy - 20.0 * k, width(&c), 32.0 * k), 20.0 * k, fg, Align::Center);
+        a.gfx.text("Or drop a file anywhere in this window", rect(c.left, cy + 14.0 * k, width(&c), 24.0 * k), 14.0 * k, fg2, Align::Center);
+        pill(a, k, rect(cx - 70.0 * k, cy + 54.0 * k, 140.0 * k, 34.0 * k), "Open file", Cmd::Open, true);
+        banner(a, k);
+        return;
+    }
+    a.gfx.dc.PushAxisAlignedClip(&c, D2D1_ANTIALIAS_MODE_ALIASED);
+    let path = a.path().cloned().unwrap_or_default();
+    if a.clip && !a.reel() {
+        video(a, k);
+    } else if let Some(msg) = a.errors.get(&path).cloned() {
+        message(a, k, &msg);
+    } else if a.image().is_some() || a.peek().is_some() {
+        picture(a, k);
+        transport(a, k);
+    } else {
+        a.gfx.text("Loading…", c, 14.0 * k, fg2, Align::Center);
+    }
+    a.gfx.dc.PopAxisAlignedClip();
+
+    // Side arrows appear while the pointer is over the picture.
+    if a.files.len() > 1 && a.editor.is_none() && hot(a, &c) && (!a.full || a.last_move.elapsed().as_secs_f32() < 2.5) {
+        for (x, glyph, cmd, tip) in [(c.left + 12.0 * k, 0xE76B_u16, Cmd::Prev, "Previous (Left)"), (c.right - 52.0 * k, 0xE76C, Cmd::Next, "Next (Right)")] {
+            let r = rect(x, cy - 28.0 * k, 40.0 * k, 56.0 * k);
+            a.gfx.round(r, 6.0 * k, alpha(BLACK, if hot(a, &r) { 0.75 } else { 0.45 }));
+            a.gfx.icon(glyph, r, 16.0 * k, WHITE);
+            hit(a, r, cmd, tip);
+        }
+    }
+    banner(a, k);
+}
+
+unsafe fn message(a: &mut App, k: f32, msg: &str) {
+    let c = a.canvas;
+    let (cx, cy) = ((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
+    let fg = if a.full { WHITE } else { a.theme.text };
+    a.gfx.icon(0xE783, rect(cx - 30.0 * k, cy - 70.0 * k, 60.0 * k, 60.0 * k), 36.0 * k, a.theme.text3);
+    a.gfx.text(msg, rect(c.left + 16.0 * k, cy, width(&c) - 32.0 * k, 30.0 * k), 14.0 * k, fg, Align::Center);
+    if !a.private {
+        pill(a, k, rect(cx - 70.0 * k, cy + 44.0 * k, 140.0 * k, 34.0 * k), "Open with…", Cmd::OpenWith, false);
+    }
+}
+
+unsafe fn picture(a: &mut App, k: f32) {
+    // Until the full picture arrives, a first look stands in at the same size.
+    let (img, full_w, full_h) = match (a.image(), a.peek()) {
+        (Some(i), _) => {
+            let (w, h) = (i.w, i.h);
+            (i, w, h)
+        }
+        (None, Some(p)) => (p.img.clone(), p.w, p.h),
+        _ => return,
+    };
+    let index = a.frame % img.frames.len();
+    if a.bmp.as_ref().map(|b| b.0) != Some(index) {
+        match a.gfx.bitmap(&img.frames[index].px, img.w, img.h) {
+            Ok(b) => a.bmp = Some((index, b)),
+            Err(_) => return message(a, k, "This picture is too large for the graphics card."),
+        }
+    }
+    let Some(bmp) = a.bmp.as_ref().map(|b| b.1.clone()) else { return };
+    // Editing leaves a margin so the crop handles are always fully visible.
+    let c = if a.editor.is_some() { inset(a.canvas, 24.0 * k) } else { a.canvas };
+    let quarter = a.turns % 2 == 1;
+    let (iw, ih) = if quarter { (full_h as f32, full_w as f32) } else { (full_w as f32, full_h as f32) };
+    // Fit is the same for everything, photo or video: as large as the view allows, whole. So
+    // files of any size look alike while browsing, and "actual size" (1) shows real pixels.
+    let fit = (width(&c) / iw).min(height(&c) / ih);
+    a.fit = fit;
+    let s = a.zoom.unwrap_or(fit);
+    a.scale_now = s;
+    let (rw, rh) = (iw * s, ih * s);
+    let max_x = ((rw - width(&c)) / 2.0).max(0.0);
+    let max_y = ((rh - height(&c)) / 2.0).max(0.0);
+    a.pan = (a.pan.0.clamp(-max_x, max_x), a.pan.1.clamp(-max_y, max_y));
+    // Snap the top-left corner to a whole pixel so 100% is pixel exact.
+    let left = ((c.left + c.right - rw) / 2.0 + a.pan.0).round();
+    let top = ((c.top + c.bottom - rh) / 2.0 + a.pan.1).round();
+    a.image_rect = rect(left, top, rw, rh);
+
+    let (dw, dh) = (full_w as f32 * s, full_h as f32 * s);
+    let (cos, sin) = match a.turns {
+        1 => (0.0, 1.0),
+        2 => (-1.0, 0.0),
+        3 => (0.0, -1.0),
+        _ => (1.0, 0.0),
+    };
+    let f = if a.flip { -1.0 } else { 1.0 };
+    a.gfx.dc.SetTransform(&Matrix3x2 {
+        M11: cos * f, M12: sin * f, M21: -sin, M22: cos,
+        M31: left + rw / 2.0, M32: top + rh / 2.0,
+    });
+    // Hard pixel edges only when the person zoomed in that far on purpose.
+    let mode = if s == 1.0 || (s >= 3.0 && a.zoom.is_some()) {
+        D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+    } else if s < 1.0 || a.zoom.is_none() {
+        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+    } else {
+        D2D1_INTERPOLATION_MODE_LINEAR
+    };
+    let dst = rect(-dw / 2.0, -dh / 2.0, dw, dh);
+    a.gfx.dc.DrawBitmap(&bmp, Some(&dst), 1.0, mode, None, None);
+    a.gfx.dc.SetTransform(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 });
+
+    if a.crop_mode {
+        if let Some(sel) = a.crop {
+            let shade = alpha(BLACK, 0.55);
+            let r = a.image_rect;
+            a.gfx.fill(rect(r.left, r.top, width(&r), sel.top - r.top), shade);
+            a.gfx.fill(rect(r.left, sel.bottom, width(&r), r.bottom - sel.bottom), shade);
+            a.gfx.fill(rect(r.left, sel.top, sel.left - r.left, height(&sel)), shade);
+            a.gfx.fill(rect(sel.right, sel.top, r.right - sel.right, height(&sel)), shade);
+            a.gfx.border(sel, 0.0, WHITE, (1.5 * k).round());
+            for i in [1.0, 2.0] {
+                let (gx, gy) = ((sel.left + width(&sel) * i / 3.0).round(), (sel.top + height(&sel) * i / 3.0).round());
+                a.gfx.fill(rect(gx, sel.top, 1.0, height(&sel)), alpha(WHITE, 0.45));
+                a.gfx.fill(rect(sel.left, gy, width(&sel), 1.0), alpha(WHITE, 0.45));
+            }
+            for (hx, hy) in [(sel.left, sel.top), (sel.right, sel.top), (sel.left, sel.bottom), (sel.right, sel.bottom)] {
+                a.gfx.circle(hx, hy, 6.0 * k, WHITE);
+            }
+        }
+    }
+    brush_preview(a, k);
+}
+
+/// The stroke being painted and a ring showing the brush size.
+unsafe fn brush_preview(a: &mut App, k: f32) {
+    let r = a.image_rect;
+    let Some(e) = a.editor.as_ref().filter(|e| e.tab >= editor::ERASE) else { return };
+    let radius = e.radius(a.marker) * width(&r) / e.base.w as f32;
+    let colour = if e.tab == editor::ERASE {
+        alpha(a.theme.accent, 0.55)
+    } else {
+        alpha(rgb(editor::INKS[a.ink]), if a.marker { 0.5 } else { 1.0 })
+    };
+    let points: Vec<(f32, f32)> = a.stroke.iter().map(|p| (r.left + p.0 * width(&r), r.top + p.1 * height(&r))).collect();
+    if let Some(&(x, y)) = points.first() {
+        a.gfx.circle(x, y, radius, colour);
+    }
+    for pair in points.windows(2) {
+        a.gfx.line(pair[0].0, pair[0].1, pair[1].0, pair[1].1, colour, radius * 2.0);
+        a.gfx.circle(pair[1].0, pair[1].1, radius, colour);
+    }
+    if contains(&r, a.mouse.0, a.mouse.1) {
+        let ring = rect(a.mouse.0 - radius, a.mouse.1 - radius, radius * 2.0, radius * 2.0);
+        a.gfx.border(ring, radius, WHITE, (1.5 * k).round());
+    }
+}
+
+/// Play, single frames and a position bar for whatever moves frame by frame. It steps out of
+/// the way while playing and stays while paused.
+unsafe fn transport(a: &mut App, k: f32) {
+    if a.editor.is_some() {
+        return;
+    }
+    let Some(p) = a.motion() else { return };
+    let (index, count, playing, rate) = (p.index(), p.len(), p.playing(), p.rate());
+    let (before, total) = p.times();
+    let c = a.canvas;
+    // A click on the picture pauses or plays, as on a video. Drawn before the bar and the
+    // side arrows, so both stay on top of it.
+    hit(a, c, Cmd::PlayPause, "");
+    // Full screen has its own bar along the bottom.
+    let lift = if a.full { 80.0 * k } else { 12.0 * k };
+    let w = (520.0 * k).min(width(&c) - 24.0 * k).round();
+    let h = (86.0 * k).round();
+    if w < 160.0 * k || height(&c) < h + lift + 8.0 * k {
+        return;
+    }
+    let bar = rect(((c.left + c.right - w) / 2.0).round(), (c.bottom - lift - h).round(), w, h);
+    if playing && a.drag == Drag::None && a.last_move.elapsed().as_secs_f32() > 2.5 {
+        return;
+    }
+    a.gfx.round(bar, 10.0 * k, alpha(BLACK, 0.74));
+    hit(a, bar, Cmd::Block, "");
+    a.seek_bar = rect(bar.left + 16.0 * k, bar.top + 10.0 * k, w - 32.0 * k, 24.0 * k);
+    slider(a, k, a.seek_bar, index as f32 / (count - 1).max(1) as f32, alpha(WHITE, 0.3));
+
+    let y = bar.top + 40.0 * k;
+    let b = 40.0 * k;
+    let cx = ((bar.left + bar.right) / 2.0).round();
+    button(a, k, rect(cx - 1.5 * b, y, b, b), 0xE892, Cmd::FrameBack, "Previous frame (, or Left while paused)", false, WHITE);
+    button(a, k, rect(cx - 0.5 * b, y, b, b), if playing { 0xE769 } else { 0xE768 }, Cmd::PlayPause, "Play or pause (Space)", false, WHITE);
+    button(a, k, rect(cx + 0.5 * b, y, b, b), 0xE893, Cmd::FrameFwd, "Next frame (. or Right while paused)", false, WHITE);
+
+    let side = cx - 1.5 * b - bar.left - 20.0 * k;
+    if side >= 56.0 * k {
+        a.gfx.bold(&format!("{} / {count}", index + 1), rect(bar.left + 16.0 * k, y, side, b), 13.0 * k, WHITE, Align::Left);
+    }
+    if side >= 64.0 * k {
+        let r = rect(bar.right - 60.0 * k, y, 48.0 * k, b);
+        if hot(a, &r) {
+            a.gfx.round(r, 4.0 * k, alpha(WHITE, 0.12));
+        }
+        a.gfx.text(&format!("{rate}×"), r, 13.0 * k, WHITE, Align::Center);
+        hit(a, r, Cmd::Speed, "Playback speed");
+    }
+    if side >= 168.0 * k {
+        let when = format!("{:.2} / {:.2} s", before as f64 / 1000.0, total as f64 / 1000.0);
+        a.gfx.text(&when, rect(bar.right - 190.0 * k, y, 122.0 * k, b), 12.0 * k, alpha(WHITE, 0.7), Align::Right);
+    }
+}
+
+unsafe fn video(a: &mut App, k: f32) {
+    if let Some(msg) = a.video_error.clone() {
+        return message(a, k, &msg);
+    }
+    let c = a.canvas;
+    a.gfx.fill(c, BLACK);
+    if !a.video.as_ref().is_some_and(|v| v.started()) {
+        // The first frame read ahead stands where the player will draw.
+        if let Some(p) = a.peek() {
+            if a.bmp.is_none() {
+                a.bmp = a.gfx.bitmap(&p.img.frames[0].px, p.img.w, p.img.h).ok().map(|b| (0, b));
+            }
+            if let Some(b) = a.bmp.as_ref().map(|b| b.1.clone()) {
+                let fit = (width(&c) / p.w as f32).min(height(&c) / p.h as f32);
+                let (dw, dh) = ((p.w as f32 * fit).round(), (p.h as f32 * fit).round());
+                let r = rect(((c.left + c.right - dw) / 2.0).round(), ((c.top + c.bottom - dh) / 2.0).round(), dw, dh);
+                a.image_rect = r;
+                (a.fit, a.scale_now) = (fit, fit);
+                a.gfx.dc.DrawBitmap(&b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+            }
+            return;
+        }
+    }
+    let Some(v) = a.video.as_mut() else { return };
+    let (vw, vh) = v.size();
+    if vw == 0 || vh == 0 {
+        a.gfx.text("Loading…", c, 14.0 * k, alpha(WHITE, 0.7), Align::Center);
+    } else {
+        a.fit = (width(&c) / vw as f32).min(height(&c) / vh as f32);
+        let s = a.zoom.unwrap_or(a.fit);
+        let (dw, dh) = ((vw as f32 * s).round().max(1.0), (vh as f32 * s).round().max(1.0));
+        let max_x = ((dw - width(&c)) / 2.0).max(0.0);
+        let max_y = ((dh - height(&c)) / 2.0).max(0.0);
+        a.pan = (a.pan.0.clamp(-max_x, max_x), a.pan.1.clamp(-max_y, max_y));
+        let r = rect(((c.left + c.right - dw) / 2.0 + a.pan.0).round(), ((c.top + c.bottom - dh) / 2.0 + a.pan.1).round(), dw, dh);
+        a.image_rect = r;
+        a.scale_now = s;
+        // Only the visible part is scaled, so a deep zoom costs no extra memory.
+        let (x0, y0) = (r.left.max(c.left), r.top.max(c.top));
+        let (x1, y1) = (r.right.min(c.right), r.bottom.min(c.bottom));
+        let seen = rect(x0, y0, x1 - x0, y1 - y0);
+        let part = [(x0 - r.left) / dw, (y0 - r.top) / dh, (x1 - r.left) / dw, (y1 - r.top) / dh];
+        if let Some((b, piece)) = v.picture(&a.gfx, (x1 - x0) as u32, (y1 - y0) as u32, part) {
+            let piece = piece.as_ref().map(|r| r as *const _);
+            a.gfx.dc.DrawBitmap(&b, Some(&seen), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, piece, None);
+        }
+    }
+    let (pos, dur, playing) = (v.position(), v.duration(), v.playing());
+    let cw = width(&c);
+    if cw < 480.0 * k {
+        a.overflow.extend([Cmd::Speed, Cmd::Loop]);
+    }
+    hit(a, c, Cmd::PlayPause, "");
+    if playing && a.last_move.elapsed().as_secs_f32() > 2.5 && a.drag == Drag::None {
+        return;
+    }
+    let h = 96.0 * k;
+    a.gfx.fade(rect(c.left, c.bottom - h - 24.0 * k, width(&c), h + 24.0 * k), alpha(BLACK, 0.0), alpha(BLACK, 0.85));
+    hit(a, rect(c.left, c.bottom - h, width(&c), h), Cmd::Block, "");
+
+    let y = c.bottom - 84.0 * k;
+    a.gfx.text(&time_text(pos), rect(c.left + 16.0 * k, y, 60.0 * k, 24.0 * k), 12.0 * k, WHITE, Align::Left);
+    a.gfx.text(&time_text(dur), rect(c.right - 76.0 * k, y, 60.0 * k, 24.0 * k), 12.0 * k, WHITE, Align::Right);
+    a.seek_bar = rect(c.left + 80.0 * k, y, (width(&c) - 160.0 * k).max(1.0), 24.0 * k);
+    let t = if dur > 0.0 { (pos / dur) as f32 } else { 0.0 };
+    slider(a, k, a.seek_bar, t, alpha(WHITE, 0.3));
+
+    let y = c.bottom - 50.0 * k;
+    let b = 40.0 * k;
+    let cx = ((c.left + c.right) / 2.0).round();
+    let play = if playing { 0xE769 } else { 0xE768 };
+    button(a, k, rect(cx - b / 2.0, y, b, b), play, Cmd::PlayPause, "Play or pause (Space)", false, WHITE);
+    let skips = if cw >= 300.0 * k { 2 } else { 0 };
+    for (dx, label, cmd, tip) in [(-1.5_f32, "−10", Cmd::Back10, "Back 10 seconds (J)"), (0.5, "+10", Cmd::Fwd10, "Forward 10 seconds (L)")].into_iter().take(skips) {
+        let r = rect(cx + dx * b, y, b, b);
+        if hot(a, &r) {
+            a.gfx.round(r, 4.0 * k, alpha(WHITE, 0.12));
+        }
+        a.gfx.bold(label, r, 13.0 * k, WHITE, Align::Center);
+        hit(a, r, cmd, tip);
+    }
+    let narrow = width(&c) < 640.0 * k;
+    let mute = if a.muted || a.volume == 0.0 { 0xE74F } else { 0xE767 };
+    button(a, k, rect(c.left + 12.0 * k, y, b, b), mute, Cmd::Mute, "Mute (M)", false, WHITE);
+    if !narrow {
+        a.volume_bar = rect(c.left + 60.0 * k, y + 8.0 * k, 96.0 * k, 24.0 * k);
+        let vol = if a.muted { 0.0 } else { a.volume as f32 };
+        slider(a, k, a.volume_bar, vol, alpha(WHITE, 0.3));
+        button(a, k, rect(cx - 2.5 * b, y, b, b), 0xE892, Cmd::FrameBack, "Previous frame (,)", false, WHITE);
+        button(a, k, rect(cx + 1.5 * b, y, b, b), 0xE893, Cmd::FrameFwd, "Next frame (.)", false, WHITE);
+    }
+    let mut x = c.right - 12.0 * k - b;
+    button(a, k, rect(x, y, b, b), if a.full { 0xE73F } else { 0xE740 }, Cmd::Full, "Full screen (F11)", false, WHITE);
+    if cw < 480.0 * k {
+        return;
+    }
+    x -= b;
+    button(a, k, rect(x, y, b, b), 0xE8EE, Cmd::Loop, "Repeat (R with Ctrl)", a.looping, WHITE);
+    x -= 52.0 * k;
+    let r = rect(x, y, 52.0 * k, b);
+    if hot(a, &r) {
+        a.gfx.round(r, 4.0 * k, alpha(WHITE, 0.12));
+    }
+    a.gfx.text(&format!("{}×", a.rate), r, 13.0 * k, WHITE, Align::Center);
+    hit(a, r, Cmd::Speed, "Playback speed");
+    // Zoom is offered where it fits without crowding the play controls.
+    if cw >= 760.0 * k {
+        x -= b;
+        button(a, k, rect(x, y, b, b), 0xE8A3, Cmd::ZoomIn, "Zoom in (+)", false, WHITE);
+        x -= 52.0 * k;
+        let r = rect(x, y, 52.0 * k, b);
+        if hot(a, &r) {
+            a.gfx.round(r, 4.0 * k, alpha(WHITE, 0.12));
+        }
+        a.gfx.text(&format!("{:.0}%", a.scale_now * 100.0), r, 13.0 * k, WHITE, Align::Center);
+        hit(a, r, Cmd::Fit, "Zoom to fit (0)");
+        x -= b;
+        button(a, k, rect(x, y, b, b), 0xE71F, Cmd::ZoomOut, "Zoom out (-)", false, WHITE);
+    }
+}
+
+unsafe fn filmstrip(a: &mut App, k: f32, area: Rect) {
+    a.gfx.fill(area, a.theme.bar);
+    a.gfx.fill(rect(area.left, area.top, width(&area), 1.0), a.theme.stroke);
+    let cell = (68.0 * k).round();
+    let n = a.files.len();
+    let visible = (width(&area) / cell).ceil() as usize + 1;
+    // Keep the current item centred, without leaving gaps at either end.
+    let total = cell * n as f32;
+    let offset = if total <= width(&area) {
+        -((width(&area) - total) / 2.0)
+    } else {
+        (a.index as f32 * cell + cell / 2.0 - width(&area) / 2.0).clamp(0.0, total - width(&area))
+    };
+    let first = (offset / cell).floor().max(0.0) as usize;
+    let last = (first + visible).min(n);
+    let mut want = Vec::new();
+    for i in first..last {
+        let x = (area.left + i as f32 * cell - offset).round();
+        let r = rect(x + 4.0 * k, area.top + 10.0 * k, cell - 8.0 * k, cell - 8.0 * k);
+        let path = a.files[i].clone();
+        a.gfx.round(r, 4.0 * k, a.theme.surface);
+        match a.thumbs.get(&path) {
+            Some(Some(b)) => {
+                let size = b.GetPixelSize();
+                let (tw, th) = (size.width as f32, size.height as f32);
+                let s = (width(&r) / tw).min(height(&r) / th);
+                let d = rect(((r.left + r.right - tw * s) / 2.0).round(), ((r.top + r.bottom - th * s) / 2.0).round(), tw * s, th * s);
+                a.gfx.dc.DrawBitmap(b, Some(&d), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+            }
+            Some(None) => a.gfx.icon(0xE91B, r, 18.0 * k, a.theme.text3),
+            None => want.push(path.clone()),
+        }
+        if decode::is_video(&path) {
+            a.gfx.circle(r.left + 12.0 * k, r.bottom - 12.0 * k, 9.0 * k, alpha(BLACK, 0.65));
+            a.gfx.icon(0xE768, rect(r.left + 3.0 * k, r.bottom - 21.0 * k, 18.0 * k, 18.0 * k), 9.0 * k, WHITE);
+        }
+        if i == a.index {
+            a.gfx.border(r, 4.0 * k, a.theme.accent, (2.0 * k).round());
+        } else if hot(a, &r) {
+            a.gfx.round(r, 4.0 * k, a.theme.hover);
+        }
+        hit(a, r, Cmd::Item(i), "");
+    }
+    if !want.is_empty() {
+        a.loader.want_thumbs(want);
+    }
+}
+
+unsafe fn info_panel(a: &mut App, k: f32, r: Rect) {
+    a.gfx.fill(r, a.theme.bar);
+    a.gfx.fill(rect(r.left, r.top, 1.0, height(&r)), a.theme.stroke);
+    hit(a, r, Cmd::Block, "");
+    let x = r.left + 20.0 * k;
+    let w = width(&r) - 40.0 * k;
+    a.gfx.bold("Info", rect(x, r.top + 10.0 * k, w, 30.0 * k), 18.0 * k, a.theme.text, Align::Left);
+    button(a, k, rect(r.right - 44.0 * k, r.top + 9.0 * k, 32.0 * k, 32.0 * k), 0xE8BB, Cmd::Info, "Close", false, a.theme.text);
+    let view = rect(r.left + 1.0, r.top + 48.0 * k, width(&r) - 1.0, (height(&r) - 48.0 * k).max(1.0));
+    let content = a.meta.len() as f32 * 48.0 * k + if a.private { 46.0 } else { 92.0 } * k;
+    let mark = begin_scroll(a, view, content);
+    let mut y = view.top + 6.0 * k - mark.0;
+    for (label, value) in a.meta.clone() {
+        a.gfx.text(&label, rect(x, y, w, 18.0 * k), 12.0 * k, a.theme.text3, Align::Left);
+        a.gfx.text(&value, rect(x, y + 18.0 * k, w, 22.0 * k), 14.0 * k, a.theme.text, Align::Left);
+        y += 48.0 * k;
+    }
+    let half = (w - 8.0 * k) / 2.0;
+    // Under privacy only what keeps the file where it is remains.
+    if a.private {
+        pill(a, k, rect(x, y + 6.0 * k, w, 32.0 * k), "Rename", Cmd::Rename, false);
+    } else {
+        pill(a, k, rect(x, y + 6.0 * k, half, 32.0 * k), "Rename", Cmd::Rename, false);
+        pill(a, k, rect(x + half + 8.0 * k, y + 6.0 * k, half, 32.0 * k), "Copy path", Cmd::CopyPath, false);
+        pill(a, k, rect(x, y + 46.0 * k, w, 32.0 * k), "Show in File Explorer", Cmd::Reveal, false);
+    }
+    end_scroll(a, k, view, content, mark);
+}
+
+unsafe fn banner(a: &mut App, k: f32) {
+    if !a.banner || a.full || a.settings {
+        return;
+    }
+    let c = a.canvas;
+    let w = (width(&c) - 32.0 * k).min(680.0 * k);
+    if w < 270.0 * k {
+        return;
+    }
+    let narrow = w < 560.0 * k;
+    let r = rect(((c.left + c.right - w) / 2.0).round(), c.top + 12.0 * k, w, if narrow { 92.0 * k } else { 56.0 * k });
+    let by = if narrow { r.top + 48.0 * k } else { r.top + 12.0 * k };
+    a.gfx.round(r, 8.0 * k, a.theme.surface);
+    a.gfx.border(r, 8.0 * k, a.theme.stroke, 1.0);
+    hit(a, r, Cmd::Block, "");
+    a.gfx.text("Open your photos and videos with Negah?", rect(r.left + 16.0 * k, r.top, if narrow { w - 32.0 * k } else { w - 270.0 * k }, if narrow { 48.0 * k } else { height(&r) }), 14.0 * k, a.theme.text, Align::Left);
+    pill(a, k, rect(r.right - 244.0 * k, by, 130.0 * k, 32.0 * k), "Set as default", Cmd::SetDefault, true);
+    pill(a, k, rect(r.right - 106.0 * k, by, 94.0 * k, 32.0 * k), "Not now", Cmd::DismissBanner, false);
+}
+
+unsafe fn settings(a: &mut App, k: f32, w: f32, h: f32) {
+    let all = rect(0.0, (TITLE_H * k).round(), w, h);
+    a.gfx.fill(all, alpha(BLACK, 0.45));
+    hit(a, all, Cmd::Settings, "");
+    let (mw, mh) = ((560.0 * k).min(w - 24.0 * k), (652.0 * k).min(h - 64.0 * k));
+    let r = rect(((w - mw) / 2.0).round(), ((h - mh) / 2.0 + 16.0 * k).round(), mw, mh);
+    a.gfx.round(r, 8.0 * k, a.theme.bar);
+    a.gfx.border(r, 8.0 * k, a.theme.stroke, 1.0);
+    hit(a, r, Cmd::Block, "");
+    let x = r.left + 24.0 * k;
+    let iw = mw - 48.0 * k;
+    a.gfx.bold("Settings", rect(x, r.top + 14.0 * k, iw, 32.0 * k), 20.0 * k, a.theme.text, Align::Left);
+    button(a, k, rect(r.right - 48.0 * k, r.top + 14.0 * k, 32.0 * k, 32.0 * k), 0xE8BB, Cmd::Settings, "Close", false, a.theme.text);
+
+    let view = rect(r.left + 1.0, r.top + 52.0 * k, mw - 2.0, (mh - 90.0 * k).max(1.0));
+    let content = 558.0 * k;
+    let behind = std::mem::replace(&mut a.panel_scroll, a.settings_scroll);
+    let mark = crate::chrome::begin_scroll(a, view, content);
+    let mut y = r.top + 56.0 * k - mark.0;
+    let pw = ((iw - 24.0 * k) / 4.0).min(104.0 * k);
+    let cell = |i: usize, y: f32| rect(x + i as f32 * (pw + 8.0 * k), y, pw, 30.0 * k);
+    a.gfx.bold("Maximum privacy", rect(x, y, iw, 24.0 * k), 14.0 * k, a.theme.text, Align::Left);
+    y += 24.0 * k;
+    let lines = if a.private {
+        ["On: printing, sharing, copying and other apps are locked.", "No screen capture. Saved copies lose location and camera data."]
+    } else {
+        ["One switch against sharing or printing by mistake.", "Also blocks screen capture and cleans saved copies."]
+    };
+    for line in lines {
+        a.gfx.text(line, rect(x, y, iw, 18.0 * k), 12.0 * k, a.theme.text2, Align::Left);
+        y += 18.0 * k;
+    }
+    y += 6.0 * k;
+    let armed = a.privacy_armed.is_some_and(|t| t.elapsed().as_secs() < 3);
+    let label = if !a.private { "Turn on" } else if armed { "Click again to turn off" } else { "Turn off" };
+    pill(a, k, rect(x, y, if armed { 200.0 * k } else { 150.0 * k }, 30.0 * k), label, Cmd::Privacy, !a.private);
+    y += 48.0 * k;
+    a.gfx.bold("Appearance", rect(x, y, iw, 24.0 * k), 14.0 * k, a.theme.text, Align::Left);
+    y += 28.0 * k;
+    for (i, label) in STYLES.into_iter().enumerate() {
+        let on = crate::defaults::get_u32("Style", crate::theme::DEFAULT_STYLE) == i as u32;
+        pill(a, k, cell(i, y), label, Cmd::Style(i as u32), on);
+    }
+    y += 38.0 * k;
+    for (i, label) in ["System", "Light", "Dark"].into_iter().enumerate() {
+        pill(a, k, cell(i, y), label, Cmd::Theme(i as u32), a.theme_mode == i as u32);
+    }
+    y += 38.0 * k;
+    for (i, label) in CORNERS.into_iter().enumerate() {
+        let on = crate::defaults::get_u32("Corners", 0) == i as u32;
+        pill(a, k, cell(i, y), label, Cmd::Corners(i as u32), on);
+    }
+    y += 40.0 * k;
+    a.gfx.text("Accent", rect(x, y, 60.0 * k, 28.0 * k), 12.0 * k, a.theme.text2, Align::Left);
+    for (i, hex) in ACCENTS.into_iter().enumerate() {
+        let cx = x + 72.0 * k + i as f32 * 34.0 * k;
+        let spot = rect(cx - 13.0 * k, y + 1.0 * k, 26.0 * k, 26.0 * k);
+        let fill = if i == 0 { a.theme.surface } else { rgb(hex) };
+        a.gfx.circle(cx, y + 14.0 * k, 9.0 * k, fill);
+        if i == 0 {
+            a.gfx.text("A", spot, 11.0 * k, a.theme.text, Align::Center);
+        }
+        if crate::defaults::get_u32("Accent", 0) == i as u32 {
+            a.gfx.border(spot, 13.0 * k, a.theme.text, 1.5 * k);
+        }
+        hit(a, spot, Cmd::Accent(i as u32), "");
+    }
+    y += 42.0 * k;
+    a.gfx.bold("Default app", rect(x, y, iw, 24.0 * k), 14.0 * k, a.theme.text, Align::Left);
+    let (mine, total) = a.defaults;
+    let status = if total == 0 { "Checking file types…".to_owned() } else { format!("{mine} of {total} formats open with Negah.") };
+    a.gfx.text(&status, rect(x, y + 22.0 * k, iw, 22.0 * k), 12.0 * k, a.theme.text2, Align::Left);
+    pill(a, k, rect(x, y + 48.0 * k, 150.0 * k, 30.0 * k), "Set as default", Cmd::SetDefault, true);
+    if !a.private {
+        pill(a, k, rect(x + 158.0 * k, y + 48.0 * k, 110.0 * k, 30.0 * k), "Uninstall", Cmd::Unregister, false);
+    }
+    y += 14.0 * k;
+
+    y += 76.0 * k;
+    a.gfx.bold("Keyboard", rect(x, y, iw, 24.0 * k), 14.0 * k, a.theme.text, Align::Left);
+    let keys = [
+        ("Left / Right", "Previous / next"), ("Mouse wheel", "Zoom"), ("0 / 1", "Fit / actual size"),
+        ("R / H / C", "Rotate / flip / crop"),
+        if a.private { ("Ctrl+S", "Save a copy") } else { ("Ctrl+C / Ctrl+S", "Copy / save a copy") },
+        if a.private { ("F2", "Rename") } else { ("Ctrl+P / F2", "Print / rename") },
+        ("Space, J, L", "Play, -10 s, +10 s"), (", and .", "Step one frame"), ("Up / Down, M", "Volume, mute"),
+        ("I / T / F5", "Info / filmstrip / slideshow"), ("F11 / Esc", "Full screen / back"), ("Del", "Move to Recycle Bin"),
+    ];
+    for (i, (key, what)) in keys.into_iter().enumerate() {
+        let col = (i % 2) as f32 * iw / 2.0;
+        let row = y + 28.0 * k + (i / 2) as f32 * 22.0 * k;
+        a.gfx.text(key, rect(x + col, row, 100.0 * k, 22.0 * k), 12.0 * k, a.theme.text, Align::Left);
+        a.gfx.text(what, rect(x + col + 104.0 * k, row, iw / 2.0 - 108.0 * k, 22.0 * k), 12.0 * k, a.theme.text2, Align::Left);
+    }
+    crate::chrome::end_scroll(a, k, view, content, mark);
+    a.settings_scroll = std::mem::replace(&mut a.panel_scroll, behind);
+    a.gfx.text("Negah works entirely on this PC. It has no network code.", rect(x, r.bottom - 32.0 * k, iw, 22.0 * k), 12.0 * k, a.theme.text3, Align::Left);
+}
+
+unsafe fn rename_box(a: &mut App, k: f32, w: f32, h: f32) {
+    let all = rect(0.0, 0.0, w, h);
+    a.gfx.fill(all, alpha(BLACK, 0.45));
+    hit(a, all, Cmd::Block, "");
+    let bw = (420.0 * k).min(w - 24.0 * k);
+    let iw = bw - 40.0 * k;
+    let r = rect(((w - bw) / 2.0).round(), ((h - 128.0 * k) / 2.0).round(), bw, 128.0 * k);
+    a.gfx.round(r, 8.0 * k, a.theme.bar);
+    a.gfx.bold("Rename", rect(r.left + 20.0 * k, r.top + 12.0 * k, iw, 26.0 * k), 16.0 * k, a.theme.text, Align::Left);
+    let field = rect(r.left + 20.0 * k, r.top + 46.0 * k, iw, 32.0 * k);
+    if let Some(f) = a.rename.clone() {
+        field_box(a, k, field, &f, true);
+    }
+    a.gfx.text("Enter to save, Esc to cancel", rect(r.left + 20.0 * k, r.top + 90.0 * k, iw, 24.0 * k), 12.0 * k, a.theme.text3, Align::Left);
+}
+
+/// A text box. Long text scrolls so the caret stays in view.
+pub unsafe fn field_box(a: &App, k: f32, r: Rect, f: &crate::field::Field, focused: bool) {
+    a.gfx.round(r, 4.0 * k, a.theme.surface);
+    a.gfx.border(r, 4.0 * k, a.theme.stroke, 1.0);
+    if focused {
+        a.gfx.fill(rect(r.left, r.bottom - 2.0 * k, width(&r), 2.0 * k), a.theme.accent);
+    }
+    let inner = rect(r.left + 10.0 * k, r.top, width(&r) - 20.0 * k, height(&r));
+    let caret = a.gfx.caret_x(&f.text, 14.0 * k, f.before_caret().encode_utf16().count());
+    let left = inner.left - (caret - width(&inner)).max(0.0);
+    a.gfx.dc.PushAxisAlignedClip(&inner, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED);
+    if focused && f.all && !f.text.is_empty() {
+        let wide = a.gfx.measure(&f.text, 14.0 * k, false);
+        a.gfx.fill(rect(left, r.top + 6.0 * k, wide, height(&r) - 12.0 * k), alpha(a.theme.accent, 0.45));
+    }
+    a.gfx.text(&f.text, rect(left, r.top, 4000.0 * k, height(&r)), 14.0 * k, a.theme.text, Align::Left);
+    a.gfx.dc.PopAxisAlignedClip();
+    if focused && !f.all {
+        a.gfx.fill(rect((left + caret).min(inner.right), r.top + 7.0 * k, 1.0_f32.max(k.floor()), height(&r) - 14.0 * k), a.theme.text);
+    }
+}
+
+unsafe fn toast(a: &mut App, k: f32) {
+    let Some((msg, _)) = a.toast.clone() else { return };
+    let c = a.canvas;
+    let w = (a.gfx.measure(&msg, 14.0 * k, false) + 32.0 * k).min(width(&c) - 16.0 * k);
+    let r = rect(((c.left + c.right - w) / 2.0).round(), (c.bottom - 150.0 * k).max(c.top + 8.0 * k), w, 36.0 * k);
+    a.gfx.round(r, 6.0 * k, alpha(BLACK, 0.85));
+    a.gfx.text(&msg, r, 14.0 * k, WHITE, Align::Center);
+}
+
+unsafe fn tooltip(a: &mut App, k: f32, w: f32, h: f32) {
+    if a.drag != Drag::None {
+        return;
+    }
+    let Some((r, tip)) = a.hits.iter().rev().find(|x| hot(a, &x.r)).map(|x| (x.r, x.tip)) else { return };
+    if tip.is_empty() {
+        return;
+    }
+    let tw = a.gfx.measure(tip, 12.0 * k, false) + 20.0 * k;
+    let x = ((r.left + r.right - tw) / 2.0).clamp(4.0, (w - tw - 4.0).max(4.0)).round();
+    let y = if r.bottom + 36.0 * k < h && r.top < h / 2.0 { r.bottom + 4.0 * k } else { r.top - 32.0 * k };
+    let t = rect(x, y.round(), tw, 28.0 * k);
+    a.gfx.round(t, 4.0 * k, a.theme.surface);
+    a.gfx.border(t, 4.0 * k, a.theme.stroke, 1.0);
+    a.gfx.text(tip, t, 12.0 * k, a.theme.text, Align::Center);
+}

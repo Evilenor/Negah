@@ -1,0 +1,3 @@
+[target.x86_64-pc-windows-msvc]
+# Control Flow Guard, and the C runtime built in so no runtime DLL can be swapped.
+rustflags = ["-C", "control-flow-guard", "-C", "target-feature=+crt-static"]

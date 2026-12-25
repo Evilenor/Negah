@@ -1,0 +1,34 @@
+# Privacy
+
+Negah has no networking code. It sends nothing, checks for no updates and has no accounts.
+
+## Always on
+- DLLs load only from Windows or the app folder; DLLs from network shares or low-integrity files are refused.
+- No crash dumps or error reports are created, and panic messages are not written anywhere.
+- Thumbnails are not added to the Windows thumbnail cache.
+- SVG files cannot read other files or network shares.
+- The window title carries no file name, and the Open dialog's "last folder" trace is removed.
+
+## Maximum privacy mode
+Settings, then **Maximum privacy**. Print, Share, Copy, Copy path, Scan text, wallpaper and lock screen,
+Open with, Show in Explorer and Uninstall are removed, including their shortcuts. The window is hidden
+from screenshots, recording and screen sharing. JPG, PNG, WebP and GIF copies are saved without location,
+camera, date, text or trailing data. Turning it off takes two deliberate clicks.
+
+## FFmpeg
+Optional and not bundled. It is looked for only in `codecs\` beside the app, the WinGet links folder and
+Program Files, never on `PATH`. It receives an open read-only file rather than a path, may use only pipes,
+and runs at low integrity with a memory cap and no child processes. Note that the WinGet folder is
+writable by your own user account.
+
+## What Negah changes on your PC
+All under `HKEY_CURRENT_USER`: `Software\Negah` (settings), file-type registrations, the *Edit with Negah*
+menu entry, hiding the Photos menu entry, and an exclusion from Windows Error Reporting. **Uninstall** in
+Settings reverts them. Optional Explorer previews also install a DLL in `Program Files\Negah`
+(administrator permission).
+
+## Limits
+- Menus inside Windows' own Open and Save dialogs are not controlled by Negah.
+- Windows keeps its own traces (Prefetch, page file, Explorer history).
+- Setting a wallpaper keeps a copy in `%LOCALAPPDATA%\Negah`.
+- Nothing can stop a camera pointed at the screen.

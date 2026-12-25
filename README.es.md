@@ -1,0 +1,62 @@
+<div align="center">
+
+<img src="assets/negah.png" width="112" alt="Icono de Negah">
+
+# Negah · نگاه
+
+[English](README.md) · [فارسی](README.fa.md) · [简体中文](README.zh-CN.md) · **Español**
+
+**Un visor de fotos y vídeos privado y rápido para Windows 11, escrito en Rust.**
+
+### [⬇ Descargar la última versión](https://github.com/Evilenor/Negah/releases/latest)
+
+<img src="docs/media/demo.webp" width="900" alt="Demostración: navegación, zoom, filtros y GIF fotograma a fotograma">
+
+</div>
+
+**Negah** (en persa **نگاه**, se pronuncia *neh-GAH*) significa «mirada».
+
+## Por qué Negah
+
+- **Privado por diseño:** sin código de red; el ejecutable no importa ninguna biblioteca de red. No guarda historial de archivos abiertos ni volcados de errores.
+- **Abre casi todo:** formatos de imagen comunes y modernos, RAW de cámara, SVG y decenas de contenedores de vídeo.
+- **Pensado para imágenes en movimiento:** pausa un GIF, APNG o WebP animado y avanza o retrocede fotograma a fotograma; también clips cortos sin sonido (con FFmpeg).
+- **Tamaño coherente:** todo se ajusta a la ventana; con `1` ves los píxeles reales.
+- **Edición integrada:** recortar, enderezar, ajustar, filtros, retoque, dibujo y cambio de tamaño.
+- **Pequeño y nativo:** un ejecutable de unos 9 MB con Direct2D. Sin Electron, sin .NET, sin servicios en segundo plano.
+
+| Explorar | Editar |
+|---|---|
+| ![Tema oscuro](docs/media/main.webp) | ![Panel de filtros](docs/media/edit.webp) |
+
+## Instalación
+
+1. Descarga `Negah-<versión>-windows-x64.zip` desde [Releases](https://github.com/Evilenor/Negah/releases/latest).
+2. Descomprímelo en una carpeta que vayas a conservar.
+3. Ejecuta `negah.exe`; para usarlo por defecto: **⋯ → Settings → Set as default**.
+
+El ejecutable aún no está firmado, así que SmartScreen puede advertirte. Comprueba la descarga con `SHA256SUMS.txt` y elige **More info → Run anyway**.
+
+FFmpeg es opcional (recomendado) para AC3/DTS, ProRes, FLV y más:
+
+```powershell
+winget install --id Gyan.FFmpeg -e
+```
+
+## Atajos principales
+
+`← →` anterior/siguiente (fotogramas si la animación está en pausa) · `Espacio` reproducir/pausar · `,` `.` fotograma · `0` ajustar · `1` tamaño real · `F11` pantalla completa · `E` editar · `I` información
+
+## Privacidad
+
+El modo «Maximum privacy» quita imprimir, compartir, copiar y similares, oculta la ventana de capturas y pantallas compartidas, y elimina ubicación y datos de cámara de las copias guardadas. No controla los rastros del propio Windows. Más en [PRIVACY.md](PRIVACY.md).
+
+## Compilar
+
+```powershell
+git clone https://github.com/Evilenor/Negah.git
+cd Negah
+cargo build --release
+```
+
+Interfaz en inglés. Probado en Windows 11 x64; Linux no está soportado. Licencia: [MIT](LICENSE).

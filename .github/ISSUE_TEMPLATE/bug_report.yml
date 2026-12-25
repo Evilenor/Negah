@@ -1,0 +1,12 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    attributes: { label: What happened, description: What you did, what you expected and what you saw. }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Negah and Windows versions }
+    validations: { required: true }
+  - type: input
+    attributes: { label: File format and size, description: Attach a sample only if it holds nothing personal. }

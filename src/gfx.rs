@@ -1,0 +1,307 @@
+//! GPU device, flip-model swapchain and a small drawing API on top of Direct2D.
+use crate::theme::Color;
+use std::{cell::RefCell, collections::HashMap};
+use windows::{
+    core::*,
+    Win32::{
+        Foundation::*,
+        Graphics::{
+            Direct2D::{Common::*, *},
+            Direct3D::*,
+            Direct3D11::*,
+            DirectWrite::*,
+            Dxgi::{Common::*, *},
+        },
+    },
+};
+
+pub type Rect = D2D_RECT_F;
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { left: x, top: y, right: x + w, bottom: y + h }
+}
+pub fn inset(r: Rect, d: f32) -> Rect {
+    Rect { left: r.left + d, top: r.top + d, right: r.right - d, bottom: r.bottom - d }
+}
+pub fn contains(r: &Rect, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+pub fn width(r: &Rect) -> f32 {
+    r.right - r.left
+}
+pub fn height(r: &Rect) -> f32 {
+    r.bottom - r.top
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+pub struct Gfx {
+    /// Corner radius multiplier of the current theme.
+    pub corner: f32,
+    pub d3d: ID3D11Device,
+    pub dc: ID2D1DeviceContext,
+    swap: IDXGISwapChain1,
+    target: Option<ID2D1Bitmap1>,
+    dw: IDWriteFactory,
+    brush: ID2D1SolidColorBrush,
+    formats: RefCell<HashMap<(u32, bool, bool), IDWriteTextFormat>>,
+    pub size: (u32, u32),
+}
+
+pub unsafe fn create_d3d() -> Result<ID3D11Device> {
+    let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    let mut dev = None;
+    let mut ctx = None;
+    let mut make = |kind: D3D_DRIVER_TYPE, f: D3D11_CREATE_DEVICE_FLAG| {
+        D3D11CreateDevice(None, kind, HMODULE::default(), f, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))
+    };
+    if make(D3D_DRIVER_TYPE_HARDWARE, flags).is_err() {
+        make(D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT)?;
+    }
+    let mt: ID3D11Multithread = ctx.ok_or_else(|| Error::from(E_FAIL))?.cast()?;
+    let _ = mt.SetMultithreadProtected(true);
+    dev.ok_or_else(|| Error::from(E_FAIL))
+}
+
+impl Gfx {
+    pub unsafe fn new(hwnd: HWND, w: u32, h: u32) -> Result<Gfx> {
+        let d3d = create_d3d()?;
+        let dxgi: IDXGIDevice = d3d.cast()?;
+        let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: w.max(1),
+            Height: h.max(1),
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_NONE,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            ..Default::default()
+        };
+        let swap = factory.CreateSwapChainForHwnd(&d3d, hwnd, &desc, None, None)?;
+        let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+        let d2d: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let dc = d2d.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+        dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let brush = dc.CreateSolidColorBrush(&crate::theme::WHITE, None)?;
+        let mut g = Gfx { corner: 1.0, d3d, dc, swap, target: None, dw, brush, formats: Default::default(), size: (w.max(1), h.max(1)) };
+        g.bind_target()?;
+        Ok(g)
+    }
+
+    unsafe fn bind_target(&mut self) -> Result<()> {
+        let surface: IDXGISurface = self.swap.GetBuffer(0)?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let bmp = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+        self.dc.SetTarget(&bmp);
+        self.target = Some(bmp);
+        Ok(())
+    }
+
+    pub unsafe fn resize(&mut self, w: u32, h: u32) -> Result<()> {
+        let (w, h) = (w.max(1), h.max(1));
+        if self.size == (w, h) && self.target.is_some() {
+            return Ok(());
+        }
+        self.dc.SetTarget(None::<&ID2D1Image>);
+        self.target = None;
+        self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+        self.size = (w, h);
+        self.bind_target()
+    }
+
+    /// Returns false when the GPU device was lost and must be recreated.
+    pub unsafe fn present(&self) -> bool {
+        let hr = self.swap.Present(1, DXGI_PRESENT(0));
+        hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET
+    }
+
+    /// Saves the frame that was just drawn (before present) as straight RGB, used by --shot.
+    pub unsafe fn capture(&self) -> Result<(Vec<u8>, u32, u32)> {
+        let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        back.GetDesc(&mut d);
+        d.Usage = D3D11_USAGE_STAGING;
+        d.BindFlags = 0;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        d.MiscFlags = 0;
+        let mut staging = None;
+        self.d3d.CreateTexture2D(&d, None, Some(&mut staging))?;
+        let staging = staging.ok_or_else(|| Error::from(E_FAIL))?;
+        let ctx = self.d3d.GetImmediateContext()?;
+        ctx.CopyResource(&staging, &back);
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+        let mut out = Vec::with_capacity((d.Width * d.Height * 3) as usize);
+        for y in 0..d.Height {
+            let row = std::slice::from_raw_parts((map.pData as *const u8).add((y * map.RowPitch) as usize), (d.Width * 4) as usize);
+            for p in row.chunks_exact(4) {
+                out.extend_from_slice(&[p[2], p[1], p[0]]);
+            }
+        }
+        ctx.Unmap(&staging, 0);
+        Ok((out, d.Width, d.Height))
+    }
+
+    pub unsafe fn bitmap(&self, pbgra: &[u8], w: u32, h: u32) -> Result<ID2D1Bitmap1> {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        self.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pbgra.as_ptr() as _), w * 4, &props)
+    }
+
+    unsafe fn paint(&self, c: Color) -> &ID2D1SolidColorBrush {
+        self.brush.SetColor(&c);
+        &self.brush
+    }
+    pub unsafe fn fill(&self, r: Rect, c: Color) {
+        self.dc.FillRectangle(&r, self.paint(c));
+    }
+    /// Circles and pills keep their shape; other corners follow the theme.
+    fn cornered(&self, r: Rect, radius: f32) -> f32 {
+        let half = (r.right - r.left).min(r.bottom - r.top) / 2.0;
+        if radius >= half - 0.5 { radius } else { (radius * self.corner).min(half) }
+    }
+    pub unsafe fn round(&self, r: Rect, radius: f32, c: Color) {
+        let radius = self.cornered(r, radius);
+        self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, self.paint(c));
+    }
+    pub unsafe fn border(&self, r: Rect, radius: f32, c: Color, w: f32) {
+        let radius = self.cornered(r, radius);
+        let rr = D2D1_ROUNDED_RECT { rect: inset(r, w / 2.0), radiusX: radius, radiusY: radius };
+        self.dc.DrawRoundedRectangle(&rr, self.paint(c), w, None);
+    }
+    pub unsafe fn circle(&self, x: f32, y: f32, radius: f32, c: Color) {
+        let e = D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: radius, radiusY: radius };
+        self.dc.FillEllipse(&e, self.paint(c));
+    }
+    pub unsafe fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: Color, w: f32) {
+        self.dc.DrawLine(D2D_POINT_2F { x: x0, y: y0 }, D2D_POINT_2F { x: x1, y: y1 }, self.paint(c), w, None);
+    }
+
+    /// Vertical fade, used behind overlay controls on top of video.
+    pub unsafe fn fade(&self, r: Rect, top: Color, bottom: Color) {
+        let Ok(rt) = self.dc.cast::<ID2D1RenderTarget>() else { return };
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: top }, D2D1_GRADIENT_STOP { position: 1.0, color: bottom }];
+        let Ok(col) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: 0.0, y: r.top }, endPoint: D2D_POINT_2F { x: 0.0, y: r.bottom } };
+        if let Ok(b) = rt.CreateLinearGradientBrush(&props, None, &col) {
+            rt.FillRectangle(&r, &b);
+        }
+    }
+
+    unsafe fn format(&self, size: f32, bold: bool, icon: bool) -> Option<IDWriteTextFormat> {
+        let key = ((size * 4.0) as u32, bold, icon);
+        if let Some(f) = self.formats.borrow().get(&key) {
+            return Some(f.clone());
+        }
+        let family = if icon { w!("Segoe Fluent Icons") } else { w!("Segoe UI Variable Text") };
+        let weight = if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+        let f = self.dw.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us")).ok()?;
+        let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if !icon {
+            if let Ok(sign) = self.dw.CreateEllipsisTrimmingSign(&f) {
+                let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+                let _ = f.SetTrimming(&t, &sign);
+            }
+        }
+        self.formats.borrow_mut().insert(key, f.clone());
+        Some(f)
+    }
+
+    unsafe fn draw_str(&self, s: &str, r: Rect, size: f32, bold: bool, icon: bool, c: Color, a: Align) {
+        let Some(f) = self.format(size, bold, icon) else { return };
+        let _ = f.SetTextAlignment(match a {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        });
+        let u: Vec<u16> = s.encode_utf16().collect();
+        self.dc.DrawText(&u, &f, &r, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+    }
+    pub unsafe fn text(&self, s: &str, r: Rect, size: f32, c: Color, a: Align) {
+        self.draw_str(s, r, size, false, false, c, a);
+    }
+    pub unsafe fn bold(&self, s: &str, r: Rect, size: f32, c: Color, a: Align) {
+        self.draw_str(s, r, size, true, false, c, a);
+    }
+    pub unsafe fn icon(&self, glyph: u16, r: Rect, size: f32, c: Color) {
+        if glyph < 8 {
+            return self.drawn_icon(glyph, r, size, c);
+        }
+        self.draw_str(&String::from_utf16_lossy(&[glyph]), r, size, false, true, c, Align::Center);
+    }
+    /// Icons the system font lacks, drawn on a 16-unit grid with pixel-snapped strokes.
+    unsafe fn drawn_icon(&self, id: u16, r: Rect, size: f32, c: Color) {
+        let u = size / 16.0;
+        let w = u.round().max(1.0);
+        let (x, y) = (((r.left + r.right - size) / 2.0).round(), ((r.top + r.bottom - size) / 2.0).round());
+        let segments: &[[f32; 4]] = match id {
+            // Text inside a scan frame.
+            1 => &[[1., 1., 5., 1.], [1., 1., 1., 5.], [11., 1., 15., 1.], [15., 1., 15., 5.], [1., 15., 5., 15.], [1., 11., 1., 15.],
+                   [11., 15., 15., 15.], [15., 11., 15., 15.], [4., 5., 12., 5.], [4., 8., 12., 8.], [4., 11., 9., 11.]],
+            // 1:1
+            2 => &[[1., 2., 15., 2.], [1., 14., 15., 14.], [1., 2., 1., 14.], [15., 2., 15., 14.], [5., 5., 5., 11.], [4., 6., 5., 5.],
+                   [11., 5., 11., 11.], [10., 6., 11., 5.], [8., 6., 8., 6.], [8., 10., 8., 10.]],
+            // Resize: a small picture growing to a large one.
+            _ => &[[1., 1., 15., 1.], [15., 1., 15., 15.], [1., 15., 15., 15.], [1., 1., 1., 15.], [1., 8., 8., 8.], [8., 8., 8., 15.],
+                   [8., 8., 12., 4.], [9., 4., 12., 4.], [12., 4., 12., 7.]],
+        };
+        for l in segments {
+            let (x0, y0) = (x + (l[0] * u).round(), y + (l[1] * u).round());
+            let (x1, y1) = (x + (l[2] * u).round(), y + (l[3] * u).round());
+            // Straight strokes are filled rectangles, so every pixel is fully on or off.
+            if l[0] == l[2] || l[1] == l[3] {
+                self.fill(rect(x0.min(x1), y0.min(y1), (x1 - x0).abs() + w, (y1 - y0).abs() + w), c);
+            } else {
+                let half = w / 2.0;
+                self.line(x0 + half, y0 + half, x1 + half, y1 + half, c, w);
+            }
+        }
+    }
+
+    /// Real text width, so no control is ever sized by guessing.
+    pub unsafe fn measure(&self, s: &str, size: f32, bold: bool) -> f32 {
+        let Some(f) = self.format(size, bold, false) else { return 0.0 };
+        let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let u: Vec<u16> = s.encode_utf16().collect();
+        let Ok(layout) = self.dw.CreateTextLayout(&u, &f, 4000.0, 100.0) else { return 0.0 };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        let _ = layout.GetMetrics(&mut m);
+        m.width.ceil()
+    }
+
+    /// Where the caret stands after `before` UTF-16 units of `s`, also in right-to-left text.
+    pub unsafe fn caret_x(&self, s: &str, size: f32, before: usize) -> f32 {
+        let Some(f) = self.format(size, false, false) else { return 0.0 };
+        let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let u: Vec<u16> = s.encode_utf16().collect();
+        if u.is_empty() {
+            return 0.0;
+        }
+        let Ok(layout) = self.dw.CreateTextLayout(&u, &f, 4000.0, 100.0) else { return 0.0 };
+        let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+        // The far edge of the character just passed, whichever side that is.
+        let (at, trailing) = if before == 0 { (0, false) } else { (before as u32 - 1, true) };
+        let _ = layout.HitTestTextPosition(at, trailing, &mut x, &mut y, &mut m);
+        x
+    }
+}
