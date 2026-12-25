@@ -17,6 +17,10 @@ pub const fn alpha(c: Color, a: f32) -> Color {
 pub const WHITE: Color = rgb(0xFFFFFF);
 pub const BLACK: Color = rgb(0x000000);
 pub const CLOSE_RED: Color = rgb(0xC42B1C);
+/// The support heart, in the pink the author's other apps use for it.
+pub const PINK: Color = rgb(0xFF4D6D);
+pub const PINK_LIGHT: Color = rgb(0xFF8FA3);
+pub const PINK_DEEP: Color = rgb(0xFF2D95);
 
 #[derive(Clone, Copy)]
 pub struct Theme {

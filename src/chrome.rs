@@ -40,6 +40,7 @@ pub unsafe fn title_bar(a: &mut App, k: f32, w: f32) {
     if a.editor.is_some() {
         return edit_bar(a, k, w, h, right);
     }
+    let right = support_heart(a, k, h, right);
 
     let video = a.clip;
     let has = !a.files.is_empty();
@@ -113,6 +114,21 @@ pub unsafe fn title_bar(a: &mut App, k: f32, w: f32) {
         x += step;
     }
     title(a, k, w, h, x, right);
+}
+
+/// The way to support the project, beside the window buttons: a heart that beats when
+/// pointed at. Returns where the room left of it ends.
+unsafe fn support_heart(a: &mut App, k: f32, h: f32, right: f32) -> f32 {
+    let side = (36.0 * k).round();
+    let r = rect((right - side - 6.0 * k).round(), ((h - side) / 2.0).round(), side, side);
+    let over = hot(a, &r);
+    if over {
+        a.gfx.round(r, side / 2.0, alpha(PINK, 0.16));
+    }
+    let size = 19.0 * k * a.pulse();
+    a.gfx.heart((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, size, if over { 1.0 } else { 0.0 });
+    hit(a, r, Cmd::Support, "Support Negah");
+    r.left - 2.0 * k
 }
 
 /// File name and position: centred on the window, pushed aside only when buttons need the room.
@@ -519,7 +535,13 @@ pub unsafe fn flyout(a: &mut App, k: f32, w: f32, h: f32) {
                     None,
                 ]);
             }
-            items.extend([Some((0xE8E5, "Open file", "Ctrl+O", Cmd::Open)), Some((0xE713, "Settings", "", Cmd::Settings))]);
+            items.extend([
+                Some((0xE8E5, "Open file", "Ctrl+O", Cmd::Open)),
+                Some((0xE713, "Settings", "", Cmd::Settings)),
+                None,
+                Some((HEART, "Support Negah", "", Cmd::Support)),
+                Some((0xE946, "About Negah", "F1", Cmd::About)),
+            ]);
         }
         Fly::Zoom => {
             items.push(item(Cmd::Fit));

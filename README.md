@@ -5,16 +5,20 @@
 # Negah · نگاه
 
 **A private, fast photo and video viewer for Windows 11, written in Rust.**<br>
-No network code. No history of what you open. One small native app.
+No telemetry. No history of what you open. Online only when you ask.
 
 [![Release](https://img.shields.io/github/v/release/Evilenor/Negah?style=flat-square&color=000)](https://github.com/Evilenor/Negah/releases/latest)
 ![Windows 11](https://img.shields.io/badge/Windows-11%20x64-000?style=flat-square)
 ![Written in Rust](https://img.shields.io/badge/written%20in-Rust-000?style=flat-square&logo=rust)
 [![License: MIT](https://img.shields.io/badge/license-MIT-000?style=flat-square)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/Evilenor/Negah/total?style=flat-square&color=000)](https://github.com/Evilenor/Negah/releases)
+[![Donate](https://img.shields.io/badge/%E2%99%A5%20donate-keep%20it%20free-ff4d6d?style=flat-square)](https://the-evilenor.vercel.app/support)
 
 **English** · [فارسی](README.fa.md) · [简体中文](README.zh-CN.md) · [Español](README.es.md)
 
 ### [⬇ Download the latest release](https://github.com/Evilenor/Negah/releases/latest)
+
+[♥ Support](https://the-evilenor.vercel.app/support) · [Website](https://the-evilenor.vercel.app/)
 
 <img src="docs/media/demo.webp" width="900" alt="Negah browsing photos, zooming, applying filters and stepping through a GIF frame by frame">
 
@@ -22,7 +26,7 @@ No network code. No history of what you open. One small native app.
 
 ## Why Negah
 
-**Private by design.** Negah contains no networking code, and `negah.exe` imports no networking library. It keeps no list of the files you opened, writes no crash dumps, and does not add its thumbnails to the Windows thumbnail cache.
+**Private by design.** Nothing about you or your files is sent anywhere. Negah goes online only when you press **Check for updates**, and `negah.exe` imports no networking library: Windows’ own is loaded at that click. It keeps no list of the files you opened, writes no crash dumps, and does not add its thumbnails to the Windows thumbnail cache.
 
 **Opens almost anything.** Common and modern image formats, camera RAW, vector SVG and dozens of video containers, in one window.
 
@@ -96,10 +100,11 @@ FFmpeg is not bundled. Negah runs it in a restricted process: low integrity, mem
 | I / T | Info / filmstrip | F5 | Slideshow |
 | F2 / Del | Rename / move to Recycle Bin | Ctrl+O / Ctrl+S | Open / save a copy |
 | Ctrl+C / Ctrl+Shift+C | Copy / copy path | Ctrl+P | Print |
+| F1 | About, updates, support | Esc | Close panel or window |
 
 ## Privacy and security
 
-- **Offline.** No telemetry, accounts, update checks or cloud features. You can confirm the imports with `dumpbin /imports negah.exe`.
+- **Nothing is sent.** No telemetry, accounts or cloud features. The update check runs only when you click it, asks GitHub where the newest release is, and is switched off under Maximum privacy. Details in [PRIVACY.md](PRIVACY.md#the-update-check).
 - **Traceless.** No recent-files list, no log, no crash report. Settings live in `HKCU\Software\Negah`.
 - **Maximum privacy mode.** One switch removes Print, Share, Copy, Set as wallpaper and similar commands, hides the window from screenshots and screen sharing, and strips location and camera data from saved copies.
 - **Hardened.** DLLs load only from Windows or the app folder, SVG files cannot pull in other files, and FFmpeg runs sandboxed.
@@ -121,13 +126,25 @@ The result is `target\release\negah.exe`. See [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## FAQ
 
-**Does Negah need the internet?** No, never.
+**Does Negah need the internet?** No. Everything works offline.
+
+**How do updates work?** Open **⋯ → About Negah** (or press F1) and choose **Check for updates**. If there is a newer release, Negah links to it. It never downloads or installs anything by itself.
 
 **Is it a Windows Photos replacement?** Yes. It can take over image and video types and adds *Edit with Negah* to the context menu.
 
 **Windows 10 or Linux?** Negah is built and tested on Windows 11 x64. Windows 10 is untested; Linux is not supported.
 
 **Which language is the interface?** English.
+
+## Support Negah
+
+Negah is free and open source, with no ads and nothing to unlock. If it is useful to you, you can support it in crypto or any currency you like at **[the-evilenor.vercel.app/support](https://the-evilenor.vercel.app/support)**, or click the heart in the title bar.
+
+<div align="center">
+
+<img src="docs/media/about.webp" width="640" alt="The About card with the update check and the support button">
+
+</div>
 
 ## License
 

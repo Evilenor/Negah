@@ -237,6 +237,20 @@ unsafe fn launch(verb: PCWSTR, file: &HSTRING, args: PCWSTR) -> bool {
     ShellExecuteExW(&mut info).is_ok()
 }
 
+/// Addresses the tests asked to open, recorded instead of starting a browser.
+#[cfg(feature = "testhooks")]
+pub static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Shows a web address in the person's default browser.
+pub unsafe fn browse(address: &str) -> bool {
+    #[cfg(feature = "testhooks")]
+    if std::env::var_os("NEGAH_NO_BROWSER").is_some() {
+        OPENED.lock().unwrap_or_else(|e| e.into_inner()).push(address.to_owned());
+        return true;
+    }
+    launch(w!("open"), &HSTRING::from(address), PCWSTR::null())
+}
+
 pub unsafe fn reveal(path: &Path) {
     let arg = HSTRING::from(format!("/select,\"{}\"", path.display()));
     launch(w!("open"), &wide(&system_dir().with_file_name("explorer.exe")), PCWSTR(arg.as_ptr()));

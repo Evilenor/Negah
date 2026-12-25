@@ -1,6 +1,6 @@
 //! Immediate-mode Fluent UI. Every control registers its hit box as it is drawn,
 //! so what you see and what you click can never drift apart. All sizes are physical pixels.
-use crate::{app::*, chrome::*, decode, editor, gfx::*, theme::*};
+use crate::{app::*, chrome::*, decode, editor, gfx::*, theme::*, update::Check};
 use windows::{
     Foundation::Numerics::Matrix3x2,
     Win32::{
@@ -85,6 +85,8 @@ pub unsafe fn render(a: &mut App, capture: Option<&std::path::Path>) -> bool {
     let (w, h) = (wpx as f32, hpx as f32);
     let k = scale_factor(a);
     a.gfx.corner = a.theme.round;
+    // Before the hit boxes of the last frame are dropped: they say what is pointed at.
+    a.keep_time();
     a.hits.clear();
     a.sliders.clear();
     if let Some(e) = a.editor.as_mut().filter(|e| e.dirty) {
@@ -131,6 +133,9 @@ pub unsafe fn render(a: &mut App, capture: Option<&std::path::Path>) -> bool {
     }
     if a.settings {
         settings(a, k, w, h);
+    }
+    if a.about {
+        about(a, k, w, h);
     }
     if a.rename.is_some() {
         rename_box(a, k, w, h);
@@ -595,7 +600,7 @@ unsafe fn info_panel(a: &mut App, k: f32, r: Rect) {
 }
 
 unsafe fn banner(a: &mut App, k: f32) {
-    if !a.banner || a.full || a.settings {
+    if !a.banner || a.full || a.settings || a.about {
         return;
     }
     let c = a.canvas;
@@ -710,7 +715,117 @@ unsafe fn settings(a: &mut App, k: f32, w: f32, h: f32) {
     }
     crate::chrome::end_scroll(a, k, view, content, mark);
     a.settings_scroll = std::mem::replace(&mut a.panel_scroll, behind);
-    a.gfx.text("Negah works entirely on this PC. It has no network code.", rect(x, r.bottom - 32.0 * k, iw, 22.0 * k), 12.0 * k, a.theme.text3, Align::Left);
+    a.gfx.text("Negah works on this PC. It goes online only when you check for updates.", rect(x, r.bottom - 32.0 * k, iw, 22.0 * k), 12.0 * k, a.theme.text3, Align::Left);
+}
+
+/// The About card: what this is, whether it is up to date, where it lives and how to
+/// support it.
+unsafe fn about(a: &mut App, k: f32, w: f32, h: f32) {
+    let top = if a.full { 0.0 } else { (TITLE_H * k).round() };
+    let all = rect(0.0, top, w, h - top);
+    a.gfx.fill(all, alpha(BLACK, 0.5));
+    hit(a, all, Cmd::About, "");
+    let content = 444.0 * k;
+    let (mw, mh) = ((400.0 * k).min(w - 24.0 * k).round(), (content + 2.0).min(h - top - 20.0 * k).ceil());
+    let r = rect(((w - mw) / 2.0).round(), (top + (h - top - mh) / 2.0).round(), mw, mh);
+    a.gfx.round(r, 8.0 * k, a.theme.bar);
+    a.gfx.border(r, 8.0 * k, a.theme.stroke, 1.0);
+    hit(a, r, Cmd::Block, "");
+
+    // Inside the border, so a card that fits whole shows no scroll bar.
+    let view = rect(r.left + 1.0, r.top + 1.0, mw - 2.0, (mh - 2.0).max(1.0));
+    let behind = std::mem::replace(&mut a.panel_scroll, a.about_scroll);
+    let mark = begin_scroll(a, view, content);
+    let (x, iw) = (r.left + 22.0 * k, mw - 44.0 * k);
+    let mut y = r.top + 22.0 * k - mark.0;
+    if a.logo.is_none() {
+        a.logo = logo(&a.gfx);
+    }
+    if let Some(icon) = &a.logo {
+        let to = rect(((r.left + r.right) / 2.0 - 36.0 * k).round(), y.round(), (72.0 * k).round(), (72.0 * k).round());
+        a.gfx.dc.DrawBitmap(icon, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+    }
+    y += 80.0 * k;
+    a.gfx.bold("Negah \u{b7} \u{646}\u{6af}\u{627}\u{647}", rect(x, y, iw, 30.0 * k), 22.0 * k, a.theme.text, Align::Center);
+    y += 30.0 * k;
+    let version = format!("Version {}  \u{b7}  MIT licence", env!("CARGO_PKG_VERSION"));
+    a.gfx.text(&version, rect(x, y, iw, 18.0 * k), 12.0 * k, a.theme.text3, Align::Center);
+    y += 22.0 * k;
+    a.gfx.text("A private photo and video viewer, written in Rust.", rect(x, y, iw, 18.0 * k), 12.0 * k, a.theme.text2, Align::Center);
+    y += 18.0 * k;
+    a.gfx.text("The name is Persian for \u{201c}a look\u{201d}.", rect(x, y, iw, 18.0 * k), 12.0 * k, a.theme.text2, Align::Center);
+    y += 32.0 * k;
+
+    let (head, note, action): (String, &str, Option<(&str, Cmd, bool)>) = if a.private {
+        ("Updates".into(), "Off while Maximum privacy is on.", None)
+    } else {
+        match &a.update {
+            Check::Idle => ("Updates".into(), "Goes online only when you ask.", Some(("Check for updates", Cmd::CheckUpdate, true))),
+            Check::Busy => ("Checking GitHub\u{2026}".into(), "One request, nothing about you.", None),
+            Check::Current => ("You're up to date".into(), "This is the newest release.", Some(("Check again", Cmd::CheckUpdate, false))),
+            Check::Newer(v) => (format!("Version {v} is available"), "Get it from the releases page.", Some(("Download", Cmd::Link(Link::Releases), true))),
+            Check::Failed => ("Could not check".into(), "GitHub did not answer.", Some(("Try again", Cmd::CheckUpdate, false))),
+        }
+    };
+    let card = rect(x, y, iw, 62.0 * k);
+    a.gfx.round(card, 8.0 * k, a.theme.surface);
+    a.gfx.border(card, 8.0 * k, a.theme.stroke, 1.0);
+    let bw = action.map_or(0.0, |(label, _, _)| a.gfx.measure(label, 14.0 * k, false) + 28.0 * k);
+    let tw = iw - bw - 32.0 * k;
+    a.gfx.bold(&head, rect(card.left + 14.0 * k, card.top + 10.0 * k, tw, 22.0 * k), 14.0 * k, a.theme.text, Align::Left);
+    a.gfx.text(note, rect(card.left + 14.0 * k, card.top + 32.0 * k, tw, 20.0 * k), 12.0 * k, a.theme.text2, Align::Left);
+    if let Some((label, cmd, primary)) = action {
+        pill(a, k, rect(card.right - bw - 12.0 * k, card.top + 15.0 * k, bw, 32.0 * k), label, cmd, primary);
+    }
+    y += 72.0 * k;
+
+    let third = ((iw - 16.0 * k) / 3.0).floor();
+    for (i, (label, to)) in [("Source code", Link::Source), ("Releases", Link::Releases), ("Report a bug", Link::Issues)].into_iter().enumerate() {
+        pill(a, k, rect(x + i as f32 * (third + 8.0 * k), y, third, 32.0 * k), label, Cmd::Link(to), false);
+    }
+    y += 44.0 * k;
+    donate_card(a, k, rect(x, y, iw, 78.0 * k));
+    y += 88.0 * k;
+    let by = rect(x, y, iw, 22.0 * k);
+    let ink = if hot(a, &by) { a.theme.text } else { a.theme.text3 };
+    a.gfx.text("Made by The Evilenor  \u{b7}  the-evilenor.vercel.app", by, 12.0 * k, ink, Align::Center);
+    hit(a, by, Cmd::Link(Link::Website), "");
+    end_scroll(a, k, view, content, mark);
+    a.about_scroll = std::mem::replace(&mut a.panel_scroll, behind);
+    // Outside the scrolled area, so it stays put.
+    button(a, k, rect(r.right - 42.0 * k, r.top + 10.0 * k, 32.0 * k, 32.0 * k), 0xE8BB, Cmd::About, "Close", false, a.theme.text);
+}
+
+/// The pink support card: a beating heart, why, and where it goes.
+unsafe fn donate_card(a: &mut App, k: f32, c: Rect) {
+    let lit = hot(a, &c);
+    a.gfx.blend(c, 8.0 * k, alpha(PINK, if lit { 0.36 } else { 0.24 }), alpha(PINK_DEEP, if lit { 0.16 } else { 0.07 }));
+    a.gfx.border(c, 8.0 * k, alpha(PINK, if lit { 0.9 } else { 0.5 }), 1.0);
+    let mid = (c.top + c.bottom) / 2.0;
+    let size = 27.0 * k * a.pulse();
+    a.gfx.heart(c.left + 32.0 * k, mid, size, 0.9);
+    let go = rect(c.right - 90.0 * k, mid - 16.0 * k, 76.0 * k, 32.0 * k);
+    let tw = go.left - c.left - 68.0 * k;
+    a.gfx.bold("Support Negah", rect(c.left + 60.0 * k, c.top + 10.0 * k, tw, 22.0 * k), 15.0 * k, a.theme.text, Align::Left);
+    a.gfx.text("Free and open source.", rect(c.left + 60.0 * k, c.top + 34.0 * k, tw, 18.0 * k), 12.0 * k, a.theme.text2, Align::Left);
+    a.gfx.text("Crypto or any currency.", rect(c.left + 60.0 * k, c.top + 51.0 * k, tw, 18.0 * k), 12.0 * k, a.theme.text2, Align::Left);
+    a.gfx.round(go, 16.0 * k, PINK);
+    a.gfx.bold("Donate", go, 14.0 * k, WHITE, Align::Center);
+    hit(a, c, Cmd::Support, "");
+}
+
+/// The app icon as the premultiplied pixels Direct2D draws.
+unsafe fn logo(g: &Gfx) -> Option<ID2D1Bitmap1> {
+    let img = image::load_from_memory(include_bytes!("../assets/negah.png")).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    let mut px = img.into_raw();
+    for p in px.chunks_exact_mut(4) {
+        let alpha = p[3] as u32;
+        let mul = |c: u8| ((c as u32 * alpha + 127) / 255) as u8;
+        let (red, green, blue) = (p[0], p[1], p[2]);
+        p[..3].copy_from_slice(&[mul(blue), mul(green), mul(red)]);
+    }
+    g.bitmap(&px, w, h).ok()
 }
 
 unsafe fn rename_box(a: &mut App, k: f32, w: f32, h: f32) {

@@ -15,6 +15,8 @@ $exe = Join-Path $root 'target\release\negah.exe'
 Remove-Item $art, $work -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $media, $work | Out-Null
 python "$PSScriptRoot\make_demo_art.py" $art
+# The info panel shows the file's date: a fixed one says nothing about this PC's clock.
+Get-ChildItem $art -File | ForEach-Object { $_.LastWriteTime = [datetime]'2026-01-01T12:00:00' }
 
 function Run([string[]]$a) {
     $line = ($a | ForEach-Object { '"' + $_ + '"' }) -join ' '
@@ -46,6 +48,7 @@ try {
     Shot 'edit' 'filter' 'Desert dunes.jpg'
     Shot 'crop' 'crop' 'Ocean sunset.jpg'
     Shot 'private' 'private-menu' 'Ocean sunset.jpg'
+    Shot 'about' 'about' 'Alpine dusk.jpg'
     Run @('--demo', $art, "$work\demo")
     Set-Look Theme 1
     Shot 'light' 'film' 'Desert dunes.jpg'

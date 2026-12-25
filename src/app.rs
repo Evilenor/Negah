@@ -1,6 +1,6 @@
 //! Application state and commands. Anything that opens a modal loop is returned as `Modal`
 //! so it runs while the state is not borrowed.
-use crate::{export::{self, Format}, field::Field, resize::Resize, decode::{self, Image}, defaults, editor::{self, Editor, ASPECTS, STRAIGHTEN}, gfx::*, loader::*, shell, theme::Theme, video::{self, Engine, Video}, anim, stream, jobs::{self, Kind}, probe, winrt};
+use crate::{export::{self, Format}, field::Field, resize::Resize, decode::{self, Image}, defaults, editor::{self, Editor, ASPECTS, STRAIGHTEN}, gfx::*, loader::*, shell, theme::Theme, video::{self, Engine, Video}, anim, stream, jobs::{self, Kind}, probe, winrt, update::{self, Check}};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::Instant};
 use windows::{
     core::*,
@@ -11,12 +11,31 @@ use windows::{
 const LIGHT: usize = 16 << 20;
 pub const TIMER_SLIDE: usize = 2;
 pub const TIMER_UI: usize = 3;
+/// Runs only while the support heart is beating.
+pub const TIMER_BEAT: usize = 5;
 /// Windows' player is given this long to show a picture.
 const TIMER_STUCK: usize = 4;
 
 /// A short clip without sound is what messengers call a GIF: it goes round like one.
 fn goes_round(seconds: f64) -> bool {
     seconds > 0.0 && seconds <= 15.0
+}
+
+/// A soft "lub-dub" every 1.5 s: the heart's scale `t` seconds after it began.
+fn heartbeat(t: f32) -> f32 {
+    let t = t.rem_euclid(1.5);
+    let bump = |from: f32, long: f32, size: f32| {
+        let x = (t - from) / long;
+        if (0.0..1.0).contains(&x) { size * (std::f32::consts::PI * x).sin() } else { 0.0 }
+    };
+    1.0 + bump(0.0, 0.34, 0.2) + bump(0.36, 0.3, 0.12)
+}
+
+/// False when the person turned animations off in Windows.
+pub unsafe fn motion_allowed() -> bool {
+    let mut on = BOOL(1);
+    let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut BOOL as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    on.as_bool()
 }
 
 /// Why FFmpeg is asked to look at a video.
@@ -43,6 +62,16 @@ pub enum Cmd {
     Aspect(usize), Filter(usize), ResetSlider(usize), SetAs, ResizeOpen, ResizeCancel, ResizeSave, ResizeLink, ResizeFocus(u8), ResizeDrop(u8), ResizePick(u8), Minimize, Maximize, Close, PlayPause, Back10,
     Fwd10, FrameBack, FrameFwd, Mute, Loop, Speed, Theme(u32), Style(u32), Accent(u32), Corners(u32), SetDefault, DismissBanner, Unregister, Item(usize),
     Escape, Block, Privacy, Undo, Redo, Compare, Auto, Spot(bool), Colour(usize), Marker(bool),
+    About, Support, CheckUpdate, Link(Link),
+}
+
+/// The fixed addresses the About card opens in the browser.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Link {
+    Source,
+    Releases,
+    Issues,
+    Website,
 }
 
 pub enum Modal {
@@ -119,6 +148,18 @@ pub struct App {
     pub settings_scroll: f32,
     /// When "Turn off" was first clicked: turning it off takes a second click.
     pub privacy_armed: Option<Instant>,
+    /// The About card is showing.
+    pub about: bool,
+    pub about_scroll: f32,
+    /// What the last update check found.
+    pub update: Check,
+    /// When the heart began to beat; None while it is still.
+    pub beat: Option<Instant>,
+    /// Windows' "show animations" setting.
+    pub lively: bool,
+    pub born: Instant,
+    /// The app icon, for the About card.
+    pub logo: Option<ID2D1Bitmap1>,
     pub hits: Vec<Hit>,
     pub canvas: Rect,
     pub image_rect: Rect,
@@ -175,7 +216,7 @@ impl App {
         loader.set_window(hwnd);
         let empty = rect(0.0, 0.0, 0.0, 0.0);
         let mut app = App {
-            private: false, privacy_armed: None, settings_scroll: 0.0,
+            private: false, privacy_armed: None, settings_scroll: 0.0, about: false, about_scroll: 0.0, update: Check::Idle, beat: None, lively: motion_allowed(), born: Instant::now(), logo: None,
             hwnd, gfx: Gfx::new(hwnd, w, h)?, theme: Theme::load(theme_mode), theme_mode,
             files: Vec::new(), index: 0, loader, cache: HashMap::new(), errors: HashMap::new(), thumbs: HashMap::new(),
             bmp: None, frame: 0, edited: None, video: None, video_error: None,
@@ -231,6 +272,37 @@ impl App {
     }
     pub fn say(&mut self, s: impl Into<String>) {
         self.toast = Some((s.into(), Instant::now()));
+    }
+
+    /// The heart's size right now, as a factor of its resting size.
+    pub fn pulse(&self) -> f32 {
+        self.beat.map_or(1.0, |from| heartbeat(from.elapsed().as_secs_f32()))
+    }
+
+    /// The heart beats once at launch, while pointed at and while the About card is up.
+    /// Its timer runs only then, so a still window costs nothing.
+    pub unsafe fn keep_time(&mut self) {
+        let (x, y) = self.mouse;
+        let pointed = self.hits.iter().any(|h| h.cmd == Cmd::Support && contains(&h.r, x, y));
+        let wanted = self.lively && (pointed || self.about || self.born.elapsed().as_secs_f32() < 1.4);
+        if wanted && self.beat.is_none() {
+            self.beat = Some(Instant::now());
+            SetTimer(self.hwnd, TIMER_BEAT, 16, None);
+        } else if !wanted && self.beat.take().is_some() {
+            let _ = KillTimer(self.hwnd, TIMER_BEAT);
+        }
+    }
+
+    /// Opens one of the program's own fixed addresses in the browser.
+    fn browse(&mut self, address: &'static str) {
+        jobs::run(self.hwnd, Kind::Shell, move || {
+            let ok = unsafe { shell::browse(address) };
+            Box::new(move |a: &mut App| {
+                if !ok {
+                    a.say(format!("Open this address in your browser: {address}"));
+                }
+            })
+        });
     }
 
     /// Shows the file at once; the rest of its folder is listed in the background.
@@ -529,6 +601,8 @@ impl App {
 
     pub unsafe fn timer(&mut self, id: usize) {
         match id {
+            // Each tick only asks for the next frame.
+            TIMER_BEAT => {}
             TIMER_SLIDE => {
                 // Someone looking at one frame is not hurried along.
                 if !self.playing() && !self.motion().is_some_and(|p| !p.playing()) {
@@ -1281,8 +1355,29 @@ impl App {
             }
             Cmd::Settings => {
                 self.settings = !self.settings;
+                self.about = false;
                 self.settings_scroll = 0.0;
                 self.check_defaults();
+            }
+            Cmd::About => {
+                self.about = !self.about;
+                self.about_scroll = 0.0;
+                self.settings = false;
+            }
+            Cmd::Support => self.browse(update::SUPPORT),
+            Cmd::Link(to) => self.browse(match to {
+                Link::Source => update::SOURCE,
+                Link::Releases => update::RELEASES,
+                Link::Issues => update::ISSUES,
+                Link::Website => update::WEBSITE,
+            }),
+            // The one time Negah goes online, and only from here.
+            Cmd::CheckUpdate if self.update != Check::Busy => {
+                self.update = Check::Busy;
+                jobs::run(self.hwnd, Kind::Work, || {
+                    let found = update::check();
+                    Box::new(move |a: &mut App| a.update = found)
+                });
             }
             Cmd::Minimize => return Some(Modal::Minimize),
             Cmd::Maximize => return Some(Modal::Maximize),
@@ -1364,6 +1459,8 @@ impl App {
                 } else if self.rename.take().is_some() {
                 } else if self.settings {
                     self.settings = false;
+                } else if self.about {
+                    self.about = false;
                 } else if self.editor.is_some() {
                     if self.crop.take().is_none() {
                         self.close_edit();

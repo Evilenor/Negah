@@ -44,7 +44,7 @@ jobs:
           }
           $code = Run @('--selftest', 'samples', 'out/selftest.txt')
           Get-Content out/selftest.txt
-          foreach ($u in 'main', 'info', 'settings', 'menu', 'private', 'private-menu', 'private-settings', 'private-info') {
+          foreach ($u in 'main', 'info', 'settings', 'menu', 'private', 'private-menu', 'private-settings', 'private-info', 'heart', 'about', 'about-new', 'about-private') {
             $r = Run @('--shot', "out/ui-$u.png", '--ui', $u, 'samples/photo.jpg')
             "shot $u exit $r"
           }

@@ -1,8 +1,9 @@
 //! GPU device, flip-model swapchain and a small drawing API on top of Direct2D.
-use crate::theme::Color;
+use crate::theme::{alpha, Color, PINK, PINK_DEEP, PINK_LIGHT, WHITE};
 use std::{cell::RefCell, collections::HashMap};
 use windows::{
     core::*,
+    Foundation::Numerics::Matrix3x2,
     Win32::{
         Foundation::*,
         Graphics::{
@@ -33,6 +34,9 @@ pub fn height(r: &Rect) -> f32 {
     r.bottom - r.top
 }
 
+/// The icon id of the support heart, drawn here because it has colours of its own.
+pub const HEART: u16 = 4;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Align {
     Left,
@@ -51,6 +55,9 @@ pub struct Gfx {
     brush: ID2D1SolidColorBrush,
     formats: RefCell<HashMap<(u32, bool, bool), IDWriteTextFormat>>,
     pub size: (u32, u32),
+    /// The heart on a 24-unit grid, and its pink fill.
+    heart: ID2D1PathGeometry1,
+    rose: ID2D1LinearGradientBrush,
 }
 
 pub unsafe fn create_d3d() -> Result<ID3D11Device> {
@@ -66,6 +73,27 @@ pub unsafe fn create_d3d() -> Result<ID3D11Device> {
     let mt: ID3D11Multithread = ctx.ok_or_else(|| Error::from(E_FAIL))?.cast()?;
     let _ = mt.SetMultithreadProtected(true);
     dev.ok_or_else(|| Error::from(E_FAIL))
+}
+
+/// A heart on a 24-unit grid.
+unsafe fn heart_path(d2d: &ID2D1Factory1) -> Result<ID2D1PathGeometry1> {
+    let shape = d2d.CreatePathGeometry()?;
+    let sink = shape.Open()?;
+    let p = |x, y| D2D_POINT_2F { x, y };
+    let curve = |point1, point2, point3| D2D1_BEZIER_SEGMENT { point1, point2, point3 };
+    sink.BeginFigure(p(12.0, 21.35), D2D1_FIGURE_BEGIN_FILLED);
+    sink.AddLine(p(10.55, 20.03));
+    sink.AddBeziers(&[
+        curve(p(5.4, 15.36), p(2.0, 12.28), p(2.0, 8.5)),
+        curve(p(2.0, 5.42), p(4.42, 3.0), p(7.5, 3.0)),
+        curve(p(9.24, 3.0), p(10.91, 3.81), p(12.0, 5.09)),
+        curve(p(13.09, 3.81), p(14.76, 3.0), p(16.5, 3.0)),
+        curve(p(19.58, 3.0), p(22.0, 5.42), p(22.0, 8.5)),
+        curve(p(22.0, 12.28), p(18.6, 15.36), p(13.45, 20.04)),
+    ]);
+    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink.Close()?;
+    Ok(shape)
 }
 
 impl Gfx {
@@ -92,7 +120,13 @@ impl Gfx {
         dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let brush = dc.CreateSolidColorBrush(&crate::theme::WHITE, None)?;
-        let mut g = Gfx { corner: 1.0, d3d, dc, swap, target: None, dw, brush, formats: Default::default(), size: (w.max(1), h.max(1)) };
+        let heart = heart_path(&d2d)?;
+        let rt: ID2D1RenderTarget = dc.cast()?;
+        let stop = |position, color| D2D1_GRADIENT_STOP { position, color };
+        let stops = rt.CreateGradientStopCollection(&[stop(0.0, PINK_LIGHT), stop(0.5, PINK), stop(1.0, PINK_DEEP)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let across = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: 5.0, y: 3.0 }, endPoint: D2D_POINT_2F { x: 19.0, y: 21.0 } };
+        let rose = rt.CreateLinearGradientBrush(&across, None, &stops)?;
+        let mut g = Gfx { corner: 1.0, d3d, dc, swap, target: None, dw, brush, formats: Default::default(), size: (w.max(1), h.max(1)), heart, rose };
         g.bind_target()?;
         Ok(g)
     }
@@ -207,6 +241,47 @@ impl Gfx {
         }
     }
 
+    /// The support heart, `size` pixels wide around (x, y), with an optional pink glow.
+    pub unsafe fn heart(&self, x: f32, y: f32, size: f32, glow: f32) {
+        let Ok(rt) = self.dc.cast::<ID2D1RenderTarget>() else { return };
+        if glow > 0.0 {
+            self.halo(x, y, size * 1.15, alpha(PINK, 0.5 * glow));
+        }
+        let s = size / 20.0;
+        let mut before = Matrix3x2::default();
+        rt.GetTransform(&mut before);
+        rt.SetTransform(&Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: x - 12.0 * s, M32: y - 12.2 * s });
+        rt.FillGeometry(&self.heart, &self.rose, None::<&ID2D1Brush>);
+        // Two small highlights make it glossy.
+        self.circle(6.7, 7.2, 1.3, alpha(WHITE, 0.65));
+        self.circle(5.1, 9.8, 0.65, alpha(WHITE, 0.45));
+        rt.SetTransform(&before);
+    }
+
+    /// A soft round glow that fades to nothing at `radius`.
+    pub unsafe fn halo(&self, x: f32, y: f32, radius: f32, c: Color) {
+        let Ok(rt) = self.dc.cast::<ID2D1RenderTarget>() else { return };
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: c }, D2D1_GRADIENT_STOP { position: 1.0, color: alpha(c, 0.0) }];
+        let Ok(col) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+        let center = D2D_POINT_2F { x, y };
+        let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center, gradientOriginOffset: D2D_POINT_2F::default(), radiusX: radius, radiusY: radius };
+        if let Ok(b) = rt.CreateRadialGradientBrush(&props, None, &col) {
+            rt.FillEllipse(&D2D1_ELLIPSE { point: center, radiusX: radius, radiusY: radius }, &b);
+        }
+    }
+
+    /// A rounded box shading from one colour on the left to another on the right.
+    pub unsafe fn blend(&self, r: Rect, radius: f32, from: Color, to: Color) {
+        let Ok(rt) = self.dc.cast::<ID2D1RenderTarget>() else { return };
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: from }, D2D1_GRADIENT_STOP { position: 1.0, color: to }];
+        let Ok(col) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: r.left, y: r.top }, endPoint: D2D_POINT_2F { x: r.right, y: r.top } };
+        if let Ok(b) = rt.CreateLinearGradientBrush(&props, None, &col) {
+            let radius = self.cornered(r, radius);
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b);
+        }
+    }
+
     unsafe fn format(&self, size: f32, bold: bool, icon: bool) -> Option<IDWriteTextFormat> {
         let key = ((size * 4.0) as u32, bold, icon);
         if let Some(f) = self.formats.borrow().get(&key) {
@@ -251,6 +326,9 @@ impl Gfx {
     }
     /// Icons the system font lacks, drawn on a 16-unit grid with pixel-snapped strokes.
     unsafe fn drawn_icon(&self, id: u16, r: Rect, size: f32, c: Color) {
+        if id == HEART {
+            return self.heart((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, size * 1.1, 0.0);
+        }
         let u = size / 16.0;
         let w = u.round().max(1.0);
         let (x, y) = (((r.left + r.right - size) / 2.0).round(), ((r.top + r.bottom - size) / 2.0).round());

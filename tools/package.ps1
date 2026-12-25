@@ -21,6 +21,9 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item target\release\negah.exe, target\release\negah_thumbs.dll, LICENSE, README.md, PRIVACY.md $stage
 python tools\licenses.py "$stage\THIRD-PARTY-LICENSES.txt"
 if ($LASTEXITCODE -ne 0) { throw 'licence list failed' }
+# A zip records the PC's wall clock. UTC digits keep its time zone out of the download.
+$stamp = [datetime]::SpecifyKind([datetime]::UtcNow, 'Local')
+Get-ChildItem $stage -File | ForEach-Object { $_.LastWriteTime = $stamp }
 $zip = "$out\Negah-$version-windows-x64.zip"
 Compress-Archive "$stage\*" $zip
 Remove-Item $stage -Recurse -Force

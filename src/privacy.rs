@@ -1,5 +1,5 @@
 //! Maximum privacy: nothing leaves Negah by accident. Every way of handing a picture or its
-//! name to something else is refused, the window cannot be captured, and saved copies
+//! name to something else is refused, the window cannot be captured, Negah stays offline, and saved copies
 //! carry no location, camera or date.
 use crate::{app::Cmd, defaults, export};
 use std::{cell::Cell, path::Path, sync::OnceLock};
@@ -42,12 +42,12 @@ unsafe extern "system" fn on_window(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
     CallNextHookEx(None, code, wp, lp)
 }
 
-/// Printing, sharing, the clipboard, other programs, and the screens others can see.
+/// Printing, sharing, the clipboard, other programs, the network, and the screens others can see.
 pub fn blocks(c: Cmd) -> bool {
     matches!(
         c,
         Cmd::Print | Cmd::Share | Cmd::Copy | Cmd::CopyPath | Cmd::ScanText | Cmd::Wallpaper
-            | Cmd::LockScreen | Cmd::SetAs | Cmd::OpenWith | Cmd::Reveal
+            | Cmd::LockScreen | Cmd::SetAs | Cmd::OpenWith | Cmd::Reveal | Cmd::CheckUpdate
             // Uninstalling removes the settings, this switch among them.
             | Cmd::Unregister
     )

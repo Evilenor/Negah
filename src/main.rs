@@ -28,6 +28,7 @@ mod still;
 mod stream;
 mod theme;
 mod timing;
+mod update;
 mod video;
 mod warm;
 mod winrt;
@@ -263,7 +264,7 @@ unsafe fn press(h: HWND, x: f32, y: f32) {
         if a.grab_quality(x, y) {
             return slide(a, x);
         }
-        let overlay = a.settings || a.rename.is_some() || a.resize.is_some() || a.fly.is_some();
+        let overlay = a.settings || a.about || a.rename.is_some() || a.resize.is_some() || a.fly.is_some();
         let knob = a.sliders.iter().find(|s| !overlay && contains(&s.0, x, y)).map(|s| s.1);
         if let Some(i) = knob {
             a.drag = Drag::Adjust(i);
@@ -410,7 +411,7 @@ unsafe fn swipe(h: HWND, delta: f32) {
             a.pan.0 -= delta * 80.0;
             return None;
         }
-        if a.settings || a.rename.is_some() || a.resize.is_some() || a.fly.is_some() || a.editor.is_some() {
+        if a.settings || a.about || a.rename.is_some() || a.resize.is_some() || a.fly.is_some() || a.editor.is_some() {
             return None;
         }
         // One swipe keeps sending after the fingers lift, so steps are spaced out.
@@ -431,6 +432,10 @@ unsafe fn wheel(h: HWND, delta: f32, x: f32, y: f32) {
     let step = with(|a| {
         if a.settings {
             a.settings_scroll = (a.settings_scroll - delta * 64.0).max(0.0);
+            return None;
+        }
+        if a.about {
+            a.about_scroll = (a.about_scroll - delta * 64.0).max(0.0);
             return None;
         }
         if a.rename.is_some() || a.resize.is_some() {
@@ -542,6 +547,7 @@ unsafe fn key(h: HWND, vk: VIRTUAL_KEY) {
             VK_T => Cmd::Film,
             VK_F5 => Cmd::Slideshow,
             VK_F | VK_F11 => Cmd::Full,
+            VK_F1 => Cmd::About,
             VK_F2 => Cmd::Rename,
             VK_DELETE => Cmd::Delete,
             VK_RETURN if crop => Cmd::ApplyCrop,
@@ -725,7 +731,7 @@ unsafe fn handle(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_RBUTTONUP => {
             if with(|a| a.path().is_some()).unwrap_or(false) {
                 with(|a| {
-                    if a.editor.is_none() && a.rename.is_none() && a.resize.is_none() && !a.settings {
+                    if a.editor.is_none() && a.rename.is_none() && a.resize.is_none() && !a.settings && !a.about {
                         a.sub = false;
                         a.fly = Some(Fly::More);
                         a.menu_scroll = 0.0;
@@ -781,7 +787,7 @@ unsafe fn handle(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             with(|a| a.rest());
         }
         WM_SETTINGCHANGE => {
-            with(|a| a.theme = theme::Theme::load(a.theme_mode));
+            with(|a| (a.theme, a.lively) = (theme::Theme::load(a.theme_mode), app::motion_allowed()));
             redraw(h);
         }
         WM_DESTROY => {
@@ -1211,6 +1217,21 @@ unsafe fn screenshot(h: HWND, out: &Path, ui: Option<&str>, file: PathBuf) {
                 }
                 a.settings = v == "private-settings";
             }
+            Some(v @ ("about" | "about-new" | "about-private")) => {
+                (a.about, a.private) = (true, v == "about-private");
+                if v == "about-new" {
+                    a.update = update::Check::Newer("2.1.0".into());
+                }
+            }
+            Some("heart") => {
+                // Pointed at and caught mid-beat.
+                let _ = draw::render(a, None);
+                if let Some(t) = a.hits.iter().find(|t| t.cmd == Cmd::Support) {
+                    a.mouse = ((t.r.left + t.r.right) / 2.0, (t.r.top + t.r.bottom) / 2.0);
+                }
+                let _ = draw::render(a, None);
+                a.beat = Some(Instant::now() - Duration::from_millis(170));
+            }
             Some("settings") => a.settings = true,
             _ => {}
         }
@@ -1279,6 +1300,15 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
         }
         if arg(0) == Some("--animtest") && args.len() >= 3 {
             finish(anim_test(h, Path::new(&args[1]), PathBuf::from(&args[2])));
+        }
+
+        if arg(0) == Some("--abouttest") && args.len() >= 3 {
+            finish(about_test(h, PathBuf::from(&args[1]), Path::new(&args[2])));
+        }
+        if arg(0) == Some("--updatetest") && args.len() >= 3 {
+            let found = update::check_at(arg(1).unwrap_or_default(), "0.0.0");
+            let _ = std::fs::write(&args[2], format!("{found:?}\n"));
+            finish(i32::from(!matches!(found, update::Check::Newer(_))));
         }
 
         if arg(0) == Some("--playtest") && args.len() >= 3 {
@@ -1544,6 +1574,166 @@ unsafe fn selftest(dir: &Path, report: &Path) -> i32 {
     }
     let _ = std::fs::write(report, out);
     i32::from(failed > 0 || files.is_empty())
+}
+
+/// The heart and the About card, used the way a person uses them. The browser is stubbed
+/// out, so nothing opens.
+#[cfg(feature = "testhooks")]
+unsafe fn about_test(h: HWND, file: PathBuf, report: &Path) -> i32 {
+    use app::Link;
+    std::env::set_var("NEGAH_NO_BROWSER", "1");
+    let _ = SetWindowPos(h, None, -20000, 0, 1000, 700, SWP_NOZORDER | SWP_NOACTIVATE);
+    show_unfocused(h);
+    with(|a| a.open(file));
+    let (mut msg, mut out, mut failed) = (MSG::default(), String::new(), 0);
+    let mut check = |name: &str, ok: bool, detail: String| {
+        out += &format!("{} {name}: {detail}\n", if ok { "ok  " } else { "FAIL" });
+        failed += i32::from(!ok);
+    };
+    let render = || {
+        with(|a| {
+            draw::render(a, None);
+        });
+    };
+    // The centre of the last control drawn that runs `cmd`.
+    let spot = |cmd: Cmd| with(|a| a.hits.iter().rev().find(|t| t.cmd == cmd).map(|t| ((t.r.left + t.r.right) / 2.0, (t.r.top + t.r.bottom) / 2.0))).flatten();
+    let at = |x: f32, y: f32| LPARAM((((y as i32) << 16) | (x as i32 & 0xFFFF)) as isize);
+    let click_at = |x: f32, y: f32| {
+        SendMessageW(h, WM_LBUTTONDOWN, WPARAM(0), at(x, y));
+        SendMessageW(h, WM_LBUTTONUP, WPARAM(0), at(x, y));
+        render();
+    };
+    let click = |cmd: Cmd| match spot(cmd) {
+        Some((x, y)) => {
+            click_at(x, y);
+            true
+        }
+        None => false,
+    };
+    let key = |vk: VIRTUAL_KEY| {
+        SendMessageW(h, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+        render();
+    };
+    let opened = || shell::OPENED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let beating = || with(|a| a.beat.is_some()).unwrap_or(false);
+    let about = || with(|a| a.about).unwrap_or(false);
+    let found = || with(|a| a.update.clone()).unwrap_or(update::Check::Idle);
+
+    spin(&mut msg, 5000, || with(|a| a.image().is_some()).unwrap_or(false));
+    render();
+    let (lively, k) = with(|a| (a.lively, draw::scale_factor(a))).unwrap_or((false, 1.0));
+    let Some((hx, hy)) = spot(Cmd::Support) else {
+        check("heart in the title bar", false, "missing".into());
+        let _ = std::fs::write(report, &out);
+        return 1;
+    };
+    check("heart in the title bar", true, format!("at {hx:.0},{hy:.0}, scale {k}"));
+    let mut p = POINT { x: hx as i32, y: hy as i32 };
+    let _ = ClientToScreen(h, &mut p);
+    let code = SendMessageW(h, WM_NCHITTEST, WPARAM(0), at(p.x as f32, p.y as f32)).0;
+    check("heart is a button, not a drag area", code == HTCLIENT as isize, format!("hit test {code}"));
+    check("welcome beat", beating() == lively, format!("beating={} animations={lively}", beating()));
+    spin(&mut msg, 3000, || {
+        render();
+        with(|a| a.born.elapsed() > Duration::from_millis(1600)).unwrap_or(false)
+    });
+    render();
+    check("rests after the welcome beat", !beating(), String::new());
+
+    SendMessageW(h, WM_MOUSEMOVE, WPARAM(0), at(hx, hy));
+    render();
+    check("beats when pointed at", beating() == lively, String::new());
+    SendMessageW(h, MOUSE_LEAVE, WPARAM(0), LPARAM(0));
+    render();
+    check("stops when the pointer leaves", !beating(), String::new());
+
+    click(Cmd::Support);
+    spin(&mut msg, 3000, || !opened().is_empty());
+    check("heart opens the support page", opened() == [update::SUPPORT], format!("{:?}", opened()));
+
+    click(Cmd::Menu(Fly::More));
+    let order = with(|a| {
+        let top = |c| a.hits.iter().rev().find(|t| t.cmd == c).map(|t| t.r.top);
+        (top(Cmd::Settings), top(Cmd::Support), top(Cmd::About))
+    });
+    let under = matches!(order, Some((Some(s), Some(d), Some(b))) if s < d && d < b);
+    check("Support and About sit under Settings", under, format!("{order:?}"));
+    click(Cmd::About);
+    check("About opens from the menu", about() && with(|a| a.fly.is_none()) == Some(true), String::new());
+    check("the card's heart beats", beating() == lively, String::new());
+
+    for (cmd, address) in [
+        (Cmd::Link(Link::Source), update::SOURCE),
+        (Cmd::Link(Link::Releases), update::RELEASES),
+        (Cmd::Link(Link::Issues), update::ISSUES),
+        (Cmd::Link(Link::Website), update::WEBSITE),
+        (Cmd::Support, update::SUPPORT),
+    ] {
+        let had = opened().len();
+        let there = click(cmd);
+        spin(&mut msg, 3000, || opened().len() > had);
+        let got = opened().get(had).cloned().unwrap_or_default();
+        check("link", there && got == address, format!("{address} -> {got}"));
+    }
+
+    check("nothing is checked until asked", found() == update::Check::Idle, format!("{:?}", found()));
+    click(Cmd::CheckUpdate);
+    check("checking after the click", found() == update::Check::Busy, format!("{:?}", found()));
+    let took = spin(&mut msg, 30000, || {
+        render();
+        found() != update::Check::Busy
+    });
+    check("the check answers", took.is_some(), format!("{:?} after {took:?} ms", found()));
+
+    key(VK_ESCAPE);
+    check("Esc closes About, not the window", !about() && IsWindow(h).as_bool(), String::new());
+    key(VK_F1);
+    check("F1 opens About", about(), String::new());
+    click(Cmd::About);
+    check("the close button closes", !about(), String::new());
+    key(VK_F1);
+    click_at(8.0, draw::TITLE_H * k + 8.0);
+    check("a click beside the card closes", !about(), String::new());
+
+    with(|a| a.private = true);
+    key(VK_F1);
+    check("no update button under Maximum privacy", about() && spot(Cmd::CheckUpdate).is_none(), String::new());
+    let was = found();
+    with(|a| {
+        let _ = a.exec(Cmd::CheckUpdate);
+    });
+    let said = with(|a| a.toast.as_ref().map(|t| t.0.clone())).flatten().unwrap_or_default();
+    check("and the command is refused", found() == was && said.starts_with("Off while"), said);
+    key(VK_ESCAPE);
+    with(|a| a.private = false);
+
+    // The smallest window the program allows.
+    let _ = SetWindowPos(h, None, -20000, 0, (520.0 * k) as i32, (380.0 * k) as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+    render();
+    let crowded = with(|a| {
+        let r = a.hits.iter().find(|t| t.cmd == Cmd::Support)?.r;
+        let bar = draw::TITLE_H * draw::scale_factor(a);
+        Some(a.hits.iter().filter(|t| t.cmd != Cmd::Support && t.r.top < bar && t.r.right > r.left && t.r.left < r.right).count())
+    })
+    .flatten();
+    check("the heart has its own room in a small window", crowded == Some(0), format!("overlaps {crowded:?}"));
+    key(VK_F1);
+    let mut rc = RECT::default();
+    let _ = GetClientRect(h, &mut rc);
+    let close = spot(Cmd::About);
+    check("About fits a small window", close.is_some_and(|(x, y)| x < rc.right as f32 && y < rc.bottom as f32), format!("{close:?} in {}x{}", rc.right, rc.bottom));
+    SendMessageW(h, WM_MOUSEWHEEL, WPARAM(((-2400i16) as u16 as usize) << 16), LPARAM(0));
+    render();
+    check("and scrolls to the end", spot(Cmd::Link(Link::Website)).is_some(), String::new());
+    key(VK_ESCAPE);
+    spin(&mut msg, 300, || {
+        render();
+        false
+    });
+    check("nothing is left animating", !beating(), String::new());
+
+    let _ = std::fs::write(report, &out);
+    i32::from(failed > 0)
 }
 
 /// Runs the message loop and the player for a while; returns how many new pictures came.

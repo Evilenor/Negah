@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/Evilenor/Negah/security/advisories/new
+    about: Report it privately.
+  - name: Support the project
+    url: https://the-evilenor.vercel.app/support
+    about: Crypto or any currency.
