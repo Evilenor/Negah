@@ -131,6 +131,9 @@ pub unsafe fn render(a: &mut App, capture: Option<&std::path::Path>) -> bool {
     if a.full && (!a.clip || a.reel()) && a.editor.is_none() && !a.files.is_empty() {
         full_bar(a, k, w, h);
     }
+    if a.welcome {
+        crate::welcome::draw(a, k, w, h);
+    }
     if a.settings {
         settings(a, k, w, h);
     }
@@ -600,7 +603,7 @@ unsafe fn info_panel(a: &mut App, k: f32, r: Rect) {
 }
 
 unsafe fn banner(a: &mut App, k: f32) {
-    if !a.banner || a.full || a.settings || a.about {
+    if !a.banner || a.full || a.settings || a.about || a.welcome {
         return;
     }
     let c = a.canvas;
@@ -694,6 +697,10 @@ unsafe fn settings(a: &mut App, k: f32, w: f32, h: f32) {
     pill(a, k, rect(x, y + 48.0 * k, 150.0 * k, 30.0 * k), "Set as default", Cmd::SetDefault, true);
     if !a.private {
         pill(a, k, rect(x + 158.0 * k, y + 48.0 * k, 110.0 * k, 30.0 * k), "Uninstall", Cmd::Unregister, false);
+    }
+    if a.previews_possible && !a.previews {
+        let px = x + if a.private { 158.0 * k } else { 276.0 * k };
+        pill(a, k, rect(px, y + 48.0 * k, (x + iw - px).min(170.0 * k), 30.0 * k), "Add video previews", Cmd::Previews, false);
     }
     y += 14.0 * k;
 
@@ -815,7 +822,7 @@ unsafe fn donate_card(a: &mut App, k: f32, c: Rect) {
 }
 
 /// The app icon as the premultiplied pixels Direct2D draws.
-unsafe fn logo(g: &Gfx) -> Option<ID2D1Bitmap1> {
+pub(crate) unsafe fn logo(g: &Gfx) -> Option<ID2D1Bitmap1> {
     let img = image::load_from_memory(include_bytes!("../assets/negah.png")).ok()?.into_rgba8();
     let (w, h) = img.dimensions();
     let mut px = img.into_raw();

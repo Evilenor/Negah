@@ -31,6 +31,7 @@ mod timing;
 mod update;
 mod video;
 mod warm;
+mod welcome;
 mod winrt;
 
 use app::{App, Cmd, Drag, Fly, Modal, TIMER_UI};
@@ -165,12 +166,17 @@ unsafe fn run_modal(h: HWND, m: Modal) {
         }
         Modal::SetDefault => {
             defaults::register();
-            with(|a| a.defaults = defaults::status());
+            with(|a| a.check_defaults());
+        }
+        Modal::Previews => {
+            defaults::enable_previews();
+            with(|a| a.check_defaults());
         }
         Modal::Unregister => {
             defaults::unregister();
             with(|a| {
                 a.defaults = defaults::status();
+                (a.common, a.previews) = (Default::default(), defaults::previews_installed());
                 a.say("Negah was removed from Windows file types");
             });
         }
@@ -264,7 +270,7 @@ unsafe fn press(h: HWND, x: f32, y: f32) {
         if a.grab_quality(x, y) {
             return slide(a, x);
         }
-        let overlay = a.settings || a.about || a.rename.is_some() || a.resize.is_some() || a.fly.is_some();
+        let overlay = a.settings || a.about || a.welcome || a.rename.is_some() || a.resize.is_some() || a.fly.is_some();
         let knob = a.sliders.iter().find(|s| !overlay && contains(&s.0, x, y)).map(|s| s.1);
         if let Some(i) = knob {
             a.drag = Drag::Adjust(i);
@@ -411,7 +417,7 @@ unsafe fn swipe(h: HWND, delta: f32) {
             a.pan.0 -= delta * 80.0;
             return None;
         }
-        if a.settings || a.about || a.rename.is_some() || a.resize.is_some() || a.fly.is_some() || a.editor.is_some() {
+        if a.settings || a.about || a.welcome || a.rename.is_some() || a.resize.is_some() || a.fly.is_some() || a.editor.is_some() {
             return None;
         }
         // One swipe keeps sending after the fingers lift, so steps are spaced out.
@@ -436,6 +442,10 @@ unsafe fn wheel(h: HWND, delta: f32, x: f32, y: f32) {
         }
         if a.about {
             a.about_scroll = (a.about_scroll - delta * 64.0).max(0.0);
+            return None;
+        }
+        if a.welcome {
+            a.welcome_scroll = (a.welcome_scroll - delta * 64.0).max(0.0);
             return None;
         }
         if a.rename.is_some() || a.resize.is_some() {
@@ -477,6 +487,9 @@ unsafe fn key(h: HWND, vk: VIRTUAL_KEY) {
             Some(c) => run_cmd(h, c),
             None => redraw(h),
         };
+    }
+    if vk == VK_RETURN && with(|a| a.welcome && !a.settings && !a.about && a.fly.is_none()).unwrap_or(false) {
+        return run_cmd(h, Cmd::Welcome);
     }
     let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
     let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
@@ -731,7 +744,7 @@ unsafe fn handle(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_RBUTTONUP => {
             if with(|a| a.path().is_some()).unwrap_or(false) {
                 with(|a| {
-                    if a.editor.is_none() && a.rename.is_none() && a.resize.is_none() && !a.settings && !a.about {
+                    if a.editor.is_none() && a.rename.is_none() && a.resize.is_none() && !a.settings && !a.about && !a.welcome {
                         a.sub = false;
                         a.fly = Some(Fly::More);
                         a.menu_scroll = 0.0;
@@ -776,7 +789,7 @@ unsafe fn handle(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     a.sync_privacy();
                     a.wake();
                     a.rescan();
-                    if a.settings {
+                    if a.settings || a.welcome {
                         a.check_defaults();
                     }
                 });
@@ -1232,11 +1245,100 @@ unsafe fn screenshot(h: HWND, out: &Path, ui: Option<&str>, file: PathBuf) {
                 let _ = draw::render(a, None);
                 a.beat = Some(Instant::now() - Duration::from_millis(170));
             }
+            Some(v @ ("welcome" | "welcome-done")) => {
+                a.files.clear();
+                a.welcome = true;
+                a.defaults = defaults::status();
+                a.common = welcome::COMMON.map(|e| shell::is_default(e));
+                a.previews = defaults::previews_installed();
+                if v == "welcome-done" {
+                    (a.defaults, a.common, a.previews) = ((a.defaults.1, a.defaults.1), [true; 7], true);
+                }
+            }
             Some("settings") => a.settings = true,
             _ => {}
         }
         let _ = draw::render(a, Some(out));
     });
+}
+
+/// The first launch: the page opens only bare and only once, every way out closes it, and a
+/// small window still reaches its button. Nothing that changes Windows is ever clicked.
+#[cfg(feature = "testhooks")]
+unsafe fn welcome_test(h: HWND, file: PathBuf, report: &Path) -> i32 {
+    let _ = SetWindowPos(h, None, -20000, 0, 1200, 800, SWP_NOZORDER | SWP_NOACTIVATE);
+    show_unfocused(h);
+    let (mut out, mut failed) = (String::new(), 0);
+    let mut check = |name: &str, ok: bool| {
+        out += &format!("{} {name}\n", if ok { "ok  " } else { "FAIL" });
+        failed += i32::from(!ok);
+    };
+    let render = || {
+        with(|a| {
+            draw::render(a, None);
+        });
+    };
+    let shown = || with(|a| a.welcome).unwrap_or(true);
+    let seen = || defaults::get_u32("Welcomed", 0) == 1;
+    let first = || {
+        defaults::set_u32("Welcomed", 0);
+        with(|a| a.greet(true));
+        render();
+    };
+    let spot = |cmd: Cmd| with(|a| a.hits.iter().rev().find(|t| t.cmd == cmd).map(|t| ((t.r.left + t.r.right) / 2.0, (t.r.top + t.r.bottom) / 2.0))).flatten();
+    let at = |x: f32, y: f32| LPARAM((((y as i32) << 16) | (x as i32 & 0xFFFF)) as isize);
+    let click = |cmd: Cmd| match spot(cmd) {
+        Some((x, y)) => {
+            SendMessageW(h, WM_LBUTTONDOWN, WPARAM(0), at(x, y));
+            SendMessageW(h, WM_LBUTTONUP, WPARAM(0), at(x, y));
+            render();
+            true
+        }
+        None => false,
+    };
+    let key = |vk: VIRTUAL_KEY| {
+        SendMessageW(h, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+        render();
+    };
+
+    defaults::set_u32("Welcomed", 0);
+    with(|a| a.greet(false));
+    check("a launch with a file shows the file", !shown());
+    first();
+    check("a bare first launch opens the page", shown());
+    for (name, cmd) in [("Set as default", Cmd::SetDefault), ("design", Cmd::Style(3)), ("theme", Cmd::Theme(2)), ("privacy", Cmd::Privacy), ("Start", Cmd::Welcome)] {
+        check(&format!("{name} is on the page"), spot(cmd).is_some());
+    }
+    check("no banner behind it", spot(Cmd::DismissBanner).is_none());
+    let style = defaults::get_u32("Style", theme::DEFAULT_STYLE);
+    check("a design can be picked", click(Cmd::Style(2)) && defaults::get_u32("Style", 9) == 2 && shown());
+    click(Cmd::Style(style));
+    SendMessageW(h, WM_RBUTTONUP, WPARAM(0), at(20.0, 200.0));
+    check("right click opens no menu", with(|a| a.fly.is_none()).unwrap_or(false));
+    check("Start closes it for good", click(Cmd::Welcome) && !shown() && seen());
+    with(|a| a.greet(true));
+    check("the next launch skips it", !shown());
+    first();
+    key(VK_RETURN);
+    check("Enter closes it", !shown() && seen());
+    first();
+    key(VK_ESCAPE);
+    check("Esc closes it", !shown() && seen());
+    first();
+    with(|a| a.open(file));
+    render();
+    check("opening a file closes it", !shown() && seen());
+    with(|a| a.files.clear());
+    let _ = SetWindowPos(h, None, -20000, 0, 560, 440, SWP_NOZORDER | SWP_NOACTIVATE);
+    first();
+    check("a small window starts above the button", spot(Cmd::Welcome).is_none());
+    for _ in 0..40 {
+        SendMessageW(h, WM_MOUSEWHEEL, WPARAM((-120i16 as u16 as usize) << 16), LPARAM(0));
+    }
+    render();
+    check("the wheel scrolls to the button", click(Cmd::Welcome) && !shown());
+    let _ = std::fs::write(report, out);
+    failed
 }
 
 unsafe fn run(args: &[OsString]) -> Result<()> {
@@ -1305,6 +1407,9 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
         if arg(0) == Some("--abouttest") && args.len() >= 3 {
             finish(about_test(h, PathBuf::from(&args[1]), Path::new(&args[2])));
         }
+        if arg(0) == Some("--welcometest") && args.len() >= 3 {
+            finish(welcome_test(h, PathBuf::from(&args[1]), Path::new(&args[2])));
+        }
         if arg(0) == Some("--updatetest") && args.len() >= 3 {
             let found = update::check_at(arg(1).unwrap_or_default(), "0.0.0");
             let _ = std::fs::write(&args[2], format!("{found:?}\n"));
@@ -1339,6 +1444,7 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
             a.edit_next = edit;
         });
     }
+    with(|a| a.greet(asked.is_empty()));
     // If the picture is already read, the first frame has it: no "Loading" flash.
     let maximized = defaults::get_u32("Maximized", 0) != 0;
     with(|a| {

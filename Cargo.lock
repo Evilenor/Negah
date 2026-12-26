@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "negah"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "image",
  "jxl-oxide",
@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "negah_thumbs"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "windows",
  "windows-core",

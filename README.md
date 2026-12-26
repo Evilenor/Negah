@@ -85,7 +85,7 @@ More editing tools and refinements are coming in the next releases. Ideas are we
 
 ## Replace Windows Photos
 
-1. Run `negah.exe` and open **⋯ → Settings → Set as default**.
+1. Run `negah.exe`. The welcome page has **Set as default** (later: **⋯ → Settings → Set as default**).
 2. Windows shows its Default apps page for Negah: pick it for the picture and video types you want.
 
 Negah covers the everyday jobs: viewing, zoom, slideshow, crop and straighten, adjustments and filters, markup, resize, print and copying the text in a picture. It does not have a photo library, cloud sync, AI generation tools or video trimming. Windows Photos stays installed, so you can switch back at any time.
@@ -98,9 +98,9 @@ Negah covers the everyday jobs: viewing, zoom, slideshow, crop and straighten, a
 
 1. Download `Negah-<version>-windows-x64.zip` from [Releases](https://github.com/Evilenor/Negah/releases/latest).
 2. Unzip it into a folder you intend to keep, for example `%LOCALAPPDATA%\Programs\Negah`.
-3. Run `negah.exe`. To make it your default viewer, open **⋯ → Settings → Set as default**.
+3. Run `negah.exe`. A welcome page lets you make it your default viewer and pick the look.
 
-The app is portable; there is no installer. Setting it as default also offers video previews in File Explorer *(experimental; asks for administrator permission)*.
+The app is portable; there is no installer. Video previews in File Explorer are a separate, optional button *(experimental; asks for administrator permission)*.
 
 > [!NOTE]
 > The executable is not code-signed yet, so Windows SmartScreen may warn on first launch. Compare the download with `SHA256SUMS.txt` from the release (`Get-FileHash <file>`), then choose **More info → Run anyway**.

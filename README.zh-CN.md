@@ -69,7 +69,7 @@
 
 1. 从 [Releases](https://github.com/Evilenor/Negah/releases/latest) 下载 `Negah-<版本>-windows-x64.zip`。
 2. 解压到一个长期保留的文件夹。
-3. 运行 `negah.exe`；在 **⋯ → Settings → Set as default** 中设为默认应用。
+3. 运行 `negah.exe`：首次打开的欢迎页可直接设为默认应用并选择外观（之后也可在 **⋯ → Settings → Set as default** 设置）。
 
 程序尚未进行代码签名，SmartScreen 可能会提示。请先用 `SHA256SUMS.txt` 校验下载文件，再选择 **More info → Run anyway**。
 

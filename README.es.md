@@ -69,7 +69,7 @@ Las próximas versiones traerán más herramientas y mejoras de edición. Las id
 
 1. Descarga `Negah-<versión>-windows-x64.zip` desde [Releases](https://github.com/Evilenor/Negah/releases/latest).
 2. Descomprímelo en una carpeta que vayas a conservar.
-3. Ejecuta `negah.exe`; para usarlo por defecto: **⋯ → Settings → Set as default**.
+3. Ejecuta `negah.exe`. La pantalla de bienvenida permite hacerlo tu visor predeterminado y elegir el aspecto (después: **⋯ → Settings → Set as default**).
 
 El ejecutable aún no está firmado, así que SmartScreen puede advertirte. Comprueba la descarga con `SHA256SUMS.txt` y elige **More info → Run anyway**.
 

@@ -59,6 +59,11 @@ unsafe fn preview_home() -> Option<PathBuf> {
     Some(PathBuf::from(folder?).join("Negah"))
 }
 
+/// The preview handler ships beside the program.
+pub fn previews_possible() -> bool {
+    std::env::current_exe().is_ok_and(|e| e.with_file_name(THUMB_DLL).is_file())
+}
+
 pub unsafe fn previews_installed() -> bool {
     let Some(dll) = preview_home().map(|h| h.join(THUMB_DLL)) else { return false };
     let key = format!(r"{}\InprocServer32", server_key());
@@ -351,7 +356,11 @@ pub unsafe fn register() {
 
     take_over_menu(&exe);
     set_sz("Negah", "RegisteredExe", &exe);
-    enable_previews();
+    // Previews need administrator rights, so they are added only when asked for.
+    // Ones already there are kept up to date.
+    if previews_installed() {
+        enable_previews();
+    }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     let _ = ShellExecuteW(
         None,

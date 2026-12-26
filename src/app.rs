@@ -60,7 +60,7 @@ pub enum Cmd {
     Copy, CopyPath, Print, Share, ScanText, Wallpaper, LockScreen, Rename, Reveal, OpenWith, Info, Film,
     Slideshow, Full, Settings, Menu(Fly), CloseMenu, Edit, EditTab(usize), EditClose, EditReset, EditSave,
     Aspect(usize), Filter(usize), ResetSlider(usize), SetAs, ResizeOpen, ResizeCancel, ResizeSave, ResizeLink, ResizeFocus(u8), ResizeDrop(u8), ResizePick(u8), Minimize, Maximize, Close, PlayPause, Back10,
-    Fwd10, FrameBack, FrameFwd, Mute, Loop, Speed, Theme(u32), Style(u32), Accent(u32), Corners(u32), SetDefault, DismissBanner, Unregister, Item(usize),
+    Fwd10, FrameBack, FrameFwd, Mute, Loop, Speed, Theme(u32), Style(u32), Accent(u32), Corners(u32), SetDefault, DismissBanner, Unregister, Welcome, Previews, Item(usize),
     Escape, Block, Privacy, Undo, Redo, Compare, Auto, Spot(bool), Colour(usize), Marker(bool),
     About, Support, CheckUpdate, Link(Link),
 }
@@ -85,6 +85,7 @@ pub enum Modal {
     Close,
     SetDefault,
     Unregister,
+    Previews,
 }
 
 pub struct Hit {
@@ -136,6 +137,13 @@ pub struct App {
     pub film: bool,
     pub settings: bool,
     pub banner: bool,
+    pub welcome: bool,
+    pub welcome_scroll: f32,
+    /// Which of `welcome::COMMON` open here.
+    pub common: [bool; 7],
+    /// Explorer video previews: installed, and whether their file came along.
+    pub previews: bool,
+    pub previews_possible: bool,
     pub slideshow: bool,
     pub meta: Vec<(String, String)>,
     pub defaults: (usize, usize),
@@ -223,6 +231,7 @@ impl App {
             zoom: None, scale_now: 1.0, pan: (0.0, 0.0), turns: 0, flip: false, crop_mode: false, crop: None, rename: None,
             full: false, info: false, film: defaults::get_u32("Filmstrip", 1) != 0, settings: false,
             banner: false, slideshow: false, meta: Vec::new(), defaults: (0, 0),
+            welcome: false, welcome_scroll: 0.0, common: [false; 7], previews: false, previews_possible: defaults::previews_possible(),
             peeks: HashMap::new(), warm: crate::warm::Warm::new(), early: None, fit: 1.0, overflow: Vec::new(), menu_scroll: 0.0, panel_scroll: 0.0, panel_box: empty, stroke: Vec::new(), ink: 2, marker: false, erasing: false, comparing: false, mouse: (-1.0, -1.0), last_move: Instant::now(), toast: None, hits: Vec::new(),
             canvas: empty, image_rect: empty, seek_bar: empty, volume_bar: empty, zoom_bar: empty, drag: Drag::None,
             volume: defaults::get_u32("Volume", 80) as f64 / 100.0,
@@ -307,6 +316,9 @@ impl App {
 
     /// Shows the file at once; the rest of its folder is listed in the background.
     pub unsafe fn open(&mut self, path: PathBuf) {
+        if self.welcome {
+            self.close_welcome();
+        }
         let path = std::path::absolute(&path).unwrap_or(path);
         let folder = path.is_dir();
         self.files = if folder { Vec::new() } else { vec![path.clone()] };
@@ -773,12 +785,31 @@ impl App {
         }
     }
 
+    /// A bare first launch opens on the welcome page. A launch with a file shows the file,
+    /// and the page waits for the next bare one.
+    pub unsafe fn greet(&mut self, bare: bool) {
+        self.welcome = bare && defaults::get_u32("Welcomed", 0) == 0;
+    }
+
+    pub fn close_welcome(&mut self) {
+        (self.welcome, self.banner) = (false, false);
+        unsafe {
+            defaults::set_u32("Welcomed", 1);
+            defaults::mark_asked();
+        }
+    }
+
     /// Asks Windows which file types open here. It takes a while, so never on the UI thread.
     pub fn check_defaults(&mut self) {
         jobs::run(self.hwnd, Kind::Shell, || {
             let found = unsafe { defaults::status() };
-            let ask = found.0 == 0 && unsafe { !defaults::was_asked() };
-            Box::new(move |a: &mut App| (a.defaults, a.banner) = (found, ask))
+            let common = crate::welcome::COMMON.map(|e| unsafe { crate::shell::is_default(e) });
+            let previews = unsafe { defaults::previews_installed() };
+            Box::new(move |a: &mut App| {
+                (a.defaults, a.common, a.previews) = (found, common, previews);
+                // Read here: the welcome page may have closed while Windows was answering.
+                a.banner = found.0 == 0 && unsafe { !defaults::was_asked() };
+            })
         });
     }
 
@@ -1454,6 +1485,8 @@ impl App {
                 defaults::mark_asked();
             }
             Cmd::Unregister => return Some(Modal::Unregister),
+            Cmd::Welcome => self.close_welcome(),
+            Cmd::Previews => return Some(Modal::Previews),
             Cmd::Escape => {
                 if self.resize_escape() {
                 } else if self.rename.take().is_some() {
@@ -1461,6 +1494,8 @@ impl App {
                     self.settings = false;
                 } else if self.about {
                     self.about = false;
+                } else if self.welcome {
+                    self.close_welcome();
                 } else if self.editor.is_some() {
                     if self.crop.take().is_none() {
                         self.close_edit();

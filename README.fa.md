@@ -78,9 +78,9 @@
 
 1. فایل `Negah-<version>-windows-x64.zip` را از [Releases](https://github.com/Evilenor/Negah/releases/latest) دانلود کن.
 2. در پوشه‌ای ماندگار باز کن، مثلاً `%LOCALAPPDATA%\Programs\Negah`.
-3. `negah.exe` را اجرا کن. برای پیش‌فرض شدن: **⋯ ← Settings ← Set as default**.
+3. `negah.exe` را اجرا کن. صفحه‌ی خوش‌آمد باز می‌شود و همان‌جا می‌توانی نگاه را پیش‌فرض کنی و ظاهرش را انتخاب کنی.
 
-برنامه portable است و نصب‌کننده ندارد. هنگام پیش‌فرض کردن، پیش‌نمایش ویدیو در Explorer هم پیشنهاد می‌شود *(آزمایشی؛ دسترسی Administrator می‌خواهد)*.
+برنامه portable است و نصب‌کننده ندارد. پیش‌نمایش ویدیو در Explorer دکمه‌ای جدا و اختیاری است *(آزمایشی؛ دسترسی Administrator می‌خواهد)*.
 
 فایل هنوز امضای دیجیتال ندارد، پس SmartScreen ممکن است هشدار بدهد. فایل دانلودشده را با `SHA256SUMS.txt` مقایسه کن و بعد **More info ← Run anyway** را بزن.
 
