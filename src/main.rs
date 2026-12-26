@@ -1137,6 +1137,13 @@ unsafe fn screenshot(h: HWND, out: &Path, ui: Option<&str>, file: PathBuf) {
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+    if let Some(v @ ("small" | "small-info")) = ui {
+        let _ = SetWindowPos(h, None, -20000, 0, 700, 520, SWP_NOZORDER | SWP_NOACTIVATE);
+        with(|a| {
+            a.info = v == "small-info";
+            a.last_move = Instant::now();
+        });
+    }
     if let Some(v @ ("erase" | "draw" | "info" | "private-info")) = ui {
         with(|a| {
             if v.ends_with("info") {
@@ -1420,6 +1427,9 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
 
         if arg(0) == Some("--abouttest") && args.len() >= 3 {
             finish(about_test(h, PathBuf::from(&args[1]), Path::new(&args[2])));
+        }
+        if arg(0) == Some("--layouttest") && args.len() >= 3 {
+            finish(layout_test(h, Path::new(&args[1]), Path::new(&args[2])));
         }
         if arg(0) == Some("--welcometest") && args.len() >= 3 {
             finish(welcome_test(h, PathBuf::from(&args[1]), Path::new(&args[2])));
@@ -1711,6 +1721,108 @@ unsafe fn step_test(h: HWND, file: PathBuf, report: &Path) -> i32 {
     }
     let _ = std::fs::write(report, out);
     failed
+}
+
+/// Controls of the frame just drawn that are cut off, lie on one another or appear twice.
+#[cfg(feature = "testhooks")]
+fn layout_faults(a: &app::App, w: f32, h: f32, modal: bool) -> Vec<String> {
+    let c = a.canvas;
+    let meets = |x: &gfx::Rect, y: &gfx::Rect| x.left.max(y.left) + 1.0 < x.right.min(y.right) && x.top.max(y.top) + 1.0 < x.bottom.min(y.bottom);
+    let whole = |r: &gfx::Rect, of: &gfx::Rect| r.left <= of.left + 1.0 && r.top <= of.top + 1.0 && r.right >= of.right - 1.0 && r.bottom >= of.bottom - 1.0;
+    // A dialog's controls are those drawn after the veil it lays over the window.
+    let first = if modal { a.hits.iter().rposition(|t| t.r.left <= 1.0 && t.r.right >= w - 1.0 && t.r.bottom >= h - 1.0 && t.r.bottom - t.r.top > h * 0.7).map_or(0, |i| i + 1) } else { 0 };
+    let mut list: Vec<(gfx::Rect, Option<Cmd>, &str)> = a.hits[first..]
+        .iter()
+        .filter(|t| t.cmd != Cmd::Block && !matches!(t.cmd, Cmd::Item(_)) && !(t.cmd == Cmd::PlayPause && whole(&t.r, &c)))
+        .map(|t| (t.r, Some(t.cmd), t.tip))
+        .collect();
+    if !modal {
+        for (r, name) in [(a.seek_bar, "seek bar"), (a.volume_bar, "volume bar"), (a.zoom_bar, "zoom bar")] {
+            if r.right > r.left {
+                list.push((r, None, name));
+            }
+        }
+    }
+    let mut faults = Vec::new();
+    for (i, (r, cmd, name)) in list.iter().enumerate() {
+        if r.left < -0.5 || r.top < -0.5 || r.right > w + 0.5 || r.bottom > h + 0.5 {
+            faults.push(format!("'{name}' is cut off"));
+        }
+        for (s, other, second) in &list[i + 1..] {
+            if meets(r, s) {
+                faults.push(format!("'{name}' overlaps '{second}'"));
+            }
+            // Previous and next are also the side arrows, on purpose.
+            if !modal && cmd.is_some() && cmd == other && !matches!(cmd, Some(Cmd::Prev | Cmd::Next)) && *second != "Close" {
+                faults.push(format!("'{name}' is offered twice ('{second}')"));
+            }
+        }
+    }
+    faults
+}
+
+/// Every file in `dir` at the usual display scales and window sizes, with the info panel, the
+/// banner, full screen and each dialog.
+#[cfg(feature = "testhooks")]
+unsafe fn layout_test(h: HWND, dir: &Path, report: &Path) -> i32 {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()).unwrap_or_default();
+    files.sort();
+    show_unfocused(h);
+    let (mut msg, mut views, mut found) = (MSG::default(), 0, std::collections::BTreeMap::<String, String>::new());
+    for (i, p) in files.iter().enumerate() {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        with(|a| {
+            (a.files, a.index) = (files.clone(), i);
+            a.show();
+        });
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1800) {
+            pump(&mut msg);
+            with(|a| {
+                if let Some(v) = &mut a.video {
+                    v.tick();
+                }
+            });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for k in [1.0_f32, 1.25, 1.5, 2.0] {
+            std::env::set_var("NEGAH_SCALE", k.to_string());
+            for (lw, lh) in [(520, 380), (660, 480), (760, 600), (900, 700), (1280, 720), (1536, 864)] {
+                let _ = SetWindowPos(h, None, -20000, 0, (lw as f32 * k) as i32, (lh as f32 * k) as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+                for (info, full, banner, dialog) in [(false, false, false, 0), (true, false, false, 0), (false, false, true, 0), (false, true, false, 0), (false, false, false, 1), (false, false, false, 2), (false, false, false, 3)] {
+                    let faults = with(|a| {
+                        (a.info, a.full, a.banner, a.film) = (info, full, banner, true);
+                        (a.settings, a.about, a.welcome) = (dialog == 1, dialog == 2, dialog == 3);
+                        a.fly = None;
+                        // Pointed at, so that whatever appears on hover is checked too.
+                        for _ in 0..2 {
+                            a.last_move = Instant::now();
+                            draw::render(a, None);
+                            a.mouse = (a.canvas.left + 2.0, (a.canvas.top + a.canvas.bottom) / 2.0);
+                        }
+                        let mut rc = RECT::default();
+                        let _ = GetClientRect(a.hwnd, &mut rc);
+                        let faults = layout_faults(a, rc.right as f32, rc.bottom as f32, dialog > 0);
+                        a.mouse = (-1.0, -1.0);
+                        faults
+                    })
+                    .unwrap_or_default();
+                    views += 1;
+                    for f in faults {
+                        // One line for each fault of a file, with the first view that shows it.
+                        found.entry(format!("{name} full={full} dialog={dialog}: {f}")).or_insert(format!("[{lw}x{lh} x{k} info={info} banner={banner}]"));
+                    }
+                }
+            }
+        }
+    }
+    std::env::remove_var("NEGAH_SCALE");
+    let mut out = format!("{} files, {views} views, {} faults\n", files.len(), found.len());
+    for (fault, view) in found.iter().take(60) {
+        out += &format!("FAIL {fault} {view}\n");
+    }
+    let _ = std::fs::write(report, out);
+    i32::from(!found.is_empty() || files.is_empty())
 }
 
 /// Decodes every picture in a folder and writes a report. Exit code 0 means all passed.

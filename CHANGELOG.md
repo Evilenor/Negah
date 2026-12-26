@@ -2,6 +2,11 @@
 
 All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org).
 
+## [2.0.2]
+
+- Videos no longer show a second set of zoom and full-screen buttons in a window. See the
+  [release notes](docs/release-notes/v2.0.2.md).
+
 ## [2.0.1]
 
 - The first launch opens a welcome page: make Negah the default viewer, pick the look and privacy.

@@ -19,6 +19,11 @@ pub const CAPTION_W: f32 = 46.0;
 pub const FILM_MIN_H: f32 = 480.0;
 
 pub unsafe fn scale_factor(a: &App) -> f32 {
+    // The layout test goes through the common display scales on one screen.
+    #[cfg(feature = "testhooks")]
+    if let Some(k) = std::env::var("NEGAH_SCALE").ok().and_then(|v| v.parse().ok()) {
+        return k;
+    }
     GetDpiForWindow(a.hwnd) as f32 / 96.0
 }
 
@@ -495,12 +500,16 @@ unsafe fn video(a: &mut App, k: f32) {
         button(a, k, rect(cx - 2.5 * b, y, b, b), 0xE892, Cmd::FrameBack, "Previous frame (,)", false, WHITE);
         button(a, k, rect(cx + 1.5 * b, y, b, b), 0xE893, Cmd::FrameFwd, "Next frame (.)", false, WHITE);
     }
+    // In a window the status bar below already has full screen and zoom. Full screen has no
+    // bars, so only there are they offered here.
     let mut x = c.right - 12.0 * k - b;
-    button(a, k, rect(x, y, b, b), if a.full { 0xE73F } else { 0xE740 }, Cmd::Full, "Full screen (F11)", false, WHITE);
+    if a.full {
+        button(a, k, rect(x, y, b, b), 0xE73F, Cmd::Full, "Exit full screen (Esc)", false, WHITE);
+        x -= b;
+    }
     if cw < 480.0 * k {
         return;
     }
-    x -= b;
     button(a, k, rect(x, y, b, b), 0xE8EE, Cmd::Loop, "Repeat (R with Ctrl)", a.looping, WHITE);
     x -= 52.0 * k;
     let r = rect(x, y, 52.0 * k, b);
@@ -510,7 +519,7 @@ unsafe fn video(a: &mut App, k: f32) {
     a.gfx.text(&format!("{}×", a.rate), r, 13.0 * k, WHITE, Align::Center);
     hit(a, r, Cmd::Speed, "Playback speed");
     // Zoom is offered where it fits without crowding the play controls.
-    if cw >= 760.0 * k {
+    if a.full && cw >= 760.0 * k {
         x -= b;
         button(a, k, rect(x, y, b, b), 0xE8A3, Cmd::ZoomIn, "Zoom in (+)", false, WHITE);
         x -= 52.0 * k;
