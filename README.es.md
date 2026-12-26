@@ -72,7 +72,7 @@ Las próximas versiones traerán más herramientas y mejoras de edición. Las id
 2. Descomprímelo en una carpeta que vayas a conservar.
 3. Ejecuta `negah.exe`. La pantalla de bienvenida permite hacerlo tu visor predeterminado y elegir el aspecto (después: **⋯ → Settings → Set as default**). Negah también añade **Open with Negah** y **Open privately with Negah** al menú contextual del Explorador (selecciona varios archivos para una sola lista de reproducción); en **Settings → Windows** eliges cuáles aparecen (en fotos, vídeos o ambos) o las quitas. En el menú estándar de Windows 11 aparecen en **Show more options**.
 
-El ejecutable aún no está firmado, así que SmartScreen puede advertirte. Comprueba la descarga con `SHA256SUMS.txt` y elige **More info → Run anyway**.
+Los programas llevan la firma de The Evilenor y un sello de tiempo. El certificado es autofirmado, así que Windows no reconoce al editor y SmartScreen todavía puede advertirte. Comprueba la descarga con `SHA256SUMS.txt` y elige **More info → Run anyway**. Para ver quién firmó, ejecuta `(Get-AuthenticodeSignature .\negah.exe).SignerCertificate.Thumbprint`: debe mostrar `EB74387CDDAA66B1AD330F219F523C8F09ED5009`.
 
 FFmpeg es opcional (recomendado) para AC3/DTS, ProRes, FLV y más:
 

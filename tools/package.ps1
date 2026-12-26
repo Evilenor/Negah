@@ -19,6 +19,26 @@ $stage = "$out\stage"
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item target\release\negah.exe, target\release\negah_thumbs.dll, LICENSE, README.md, PRIVACY.md $stage
+# The programs carry The Evilenor's signature and a time stamp, so that a changed file shows.
+# The certificate lives in this Windows account and is never part of the repository. It is
+# self-signed: it names the publisher, but Windows does not trust it on its own.
+$signer = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
+    Where-Object { $_.Subject -eq 'CN=The Evilenor' -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) } |
+    Sort-Object NotAfter -Descending | Select-Object -First 1
+if ($signer) {
+    $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName | Select-Object -Last 1
+    if (-not $signtool) { throw 'signtool.exe is missing: install the Windows SDK' }
+    $binaries = "$stage\negah.exe", "$stage\negah_thumbs.dll"
+    & $signtool.FullName sign /sha1 $signer.Thumbprint /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d Negah /du https://github.com/Evilenor/Negah $binaries
+    if ($LASTEXITCODE -ne 0) { throw 'code signing failed' }
+    foreach ($bin in $binaries) {
+        $seen = Get-AuthenticodeSignature $bin
+        if ($seen.SignerCertificate.Thumbprint -ne $signer.Thumbprint -or -not $seen.TimeStamperCertificate -or $seen.Status -eq 'HashMismatch') {
+            throw "bad signature on $bin"
+        }
+    }
+} else { Write-Warning 'no code-signing certificate on this PC: the programs ship unsigned' }
 python tools\licenses.py "$stage\THIRD-PARTY-LICENSES.txt"
 if ($LASTEXITCODE -ne 0) { throw 'licence list failed' }
 # A zip records the PC's wall clock. UTC digits keep its time zone out of the download.

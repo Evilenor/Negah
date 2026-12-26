@@ -83,7 +83,7 @@
 
 برنامه portable است و نصب‌کننده ندارد. پیش‌نمایش ویدیو در Explorer دکمه‌ای جدا و اختیاری است *(آزمایشی؛ دسترسی Administrator می‌خواهد)*.
 
-فایل هنوز امضای دیجیتال ندارد، پس SmartScreen ممکن است هشدار بدهد. فایل دانلودشده را با `SHA256SUMS.txt` مقایسه کن و بعد **More info ← Run anyway** را بزن.
+برنامه‌ها با نام The Evilenor امضا و مهر زمانی شده‌اند. گواهی خودامضاست، پس ویندوز ناشر را نمی‌شناسد و SmartScreen ممکن است هنوز هشدار بدهد. فایل دانلودشده را با `SHA256SUMS.txt` مقایسه کن و بعد **More info ← Run anyway** را بزن. برای دیدن امضاکننده `(Get-AuthenticodeSignature .\negah.exe).SignerCertificate.Thumbprint` را اجرا کن؛ باید `EB74387CDDAA66B1AD330F219F523C8F09ED5009` را نشان بدهد.
 
 **FFmpeg (اختیاری، توصیه‌شده):** برای صدای AC3/DTS، ‏ProRes، ‏FLV، ‏H.264 ده‌بیتی و کنترل فریم در کلیپ‌های بی‌صدا:
 

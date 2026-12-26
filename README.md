@@ -105,7 +105,7 @@ Negah covers the everyday jobs: viewing, zoom, slideshow, crop and straighten, a
 The app is portable; there is no installer. Video previews in File Explorer are a separate, optional button *(experimental; asks for administrator permission)*.
 
 > [!NOTE]
-> The executable is not code-signed yet, so Windows SmartScreen may warn on first launch. Compare the download with `SHA256SUMS.txt` from the release (`Get-FileHash <file>`), then choose **More info → Run anyway**.
+> The programs are signed by The Evilenor and time-stamped. The certificate is self-signed, so Windows does not know the publisher and SmartScreen may still warn on first launch. Compare the download with `SHA256SUMS.txt` from the release (`Get-FileHash <file>`), then choose **More info → Run anyway**. To check who signed it, run `(Get-AuthenticodeSignature .\negah.exe).SignerCertificate.Thumbprint`: it should print `EB74387CDDAA66B1AD330F219F523C8F09ED5009`.
 
 ### FFmpeg (optional, recommended)
 
@@ -129,7 +129,7 @@ FFmpeg is not bundled. Negah runs it in a restricted process: low integrity, mem
 | Images via Windows codecs | HEIC/HEIF, AVIF (install the matching Microsoft Store extension if missing) |
 | Camera RAW via Windows codecs | DNG, CR2, CR3, NEF, NRW, ARW, SRF, SR2, RAF, ORF, RW2, PEF, SRW |
 | Video | MP4, MKV, WebM, MOV, AVI, WMV, M4V, 3GP, MPG, TS/M2TS, OGV, FLV, VOB, MXF, RM and more (some need FFmpeg) |
-| Subtitles | SRT, WebVTT, ASS/SSA, SAMI, TTML, SBV, MicroDVD, MPL2, and picture subtitles (Blu-ray, DVD). From files, or from inside MKV, WebM, MP4, MOV and TS/M2TS (DVB too). Not read: teletext, broadcast closed captions, tracks inside AVI and other containers |
+| Subtitles | SRT, WebVTT, ASS/SSA, SAMI, TTML, SBV, MicroDVD, MPL2, and picture subtitles (Blu-ray, DVD, DivX). From files, or from inside MKV, WebM, MP4, MOV, AVI and TS/M2TS, with DVB, teletext and CEA-608 closed captions. Not read yet: captions sent only as CEA-708, fragmented MP4, and tracks inside VOB/MPG, WMV, FLV, OGV and MXF |
 
 ## Keyboard
 

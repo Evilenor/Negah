@@ -72,7 +72,7 @@
 2. 解压到一个长期保留的文件夹。
 3. 运行 `negah.exe`：首次打开的欢迎页可直接设为默认应用并选择外观（之后也可在 **⋯ → Settings → Set as default** 设置）。 Negah 还会在资源管理器右键菜单中添加 **Open with Negah** 和 **Open privately with Negah**(选中多个文件即可组成一个播放列表),可在 **Settings → Windows** 中分别开关，并选择用于照片、视频或两者。在 Windows 11 默认菜单中,它们位于 **Show more options** 下。
 
-程序尚未进行代码签名，SmartScreen 可能会提示。请先用 `SHA256SUMS.txt` 校验下载文件，再选择 **More info → Run anyway**。
+程序带有 The Evilenor 的代码签名和时间戳。该证书是自签名的，Windows 不认识此发布者，SmartScreen 仍可能提示。请先用 `SHA256SUMS.txt` 校验下载文件，再选择 **More info → Run anyway**。查看签名者请运行 `(Get-AuthenticodeSignature .\negah.exe).SignerCertificate.Thumbprint`，结果应为 `EB74387CDDAA66B1AD330F219F523C8F09ED5009`。
 
 可选（推荐）安装 FFmpeg，以支持 AC3/DTS、ProRes、FLV 等：
 

@@ -3,6 +3,7 @@
 mod anim;
 mod app;
 mod captions;
+mod cc608;
 mod embedded;
 mod picker;
 mod pictures;
@@ -33,6 +34,7 @@ mod sandbox;
 mod shell;
 mod still;
 mod stream;
+mod teletext;
 mod theme;
 mod timing;
 mod update;
@@ -1140,7 +1142,7 @@ unsafe fn zoom_test(h: HWND, report: &Path, first: PathBuf) {
     settle(100);
     check!("rotate turns and refits", wide != (width(&view().3) > view().3.bottom - view().3.top) && place!());
 
-    SendMessageW(h, WM_KEYDOWN, WPARAM(VK_RIGHT.0 as usize), LPARAM(0));
+    tap(h, VK_RIGHT);
     settle(600);
     check!("right arrow: next file starts fresh and fitted", view().5 == 1 && view().0.is_none() && view().1 > 1.0 && place!());
     full(true);
@@ -1438,7 +1440,7 @@ unsafe fn welcome_test(h: HWND, file: PathBuf, report: &Path) -> i32 {
         None => false,
     };
     let key = |vk: VIRTUAL_KEY| {
-        SendMessageW(h, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+        tap(h, vk);
         render();
     };
 
@@ -1635,9 +1637,12 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
         }
     });
     let _ = ShowWindow(h, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
-    // Explorer's right-click entry allows this process to come to the front.
-    if entry.is_some() {
-        let _ = SetForegroundWindow(h);
+    // Explorer's right-click entry allows this process to come to the front. Windows can
+    // still say no; a window the person just asked for then at least goes on top.
+    if entry.is_some() && (!SetForegroundWindow(h).as_bool() || GetForegroundWindow() != h) {
+        for level in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            let _ = SetWindowPos(h, level, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     }
     with(|a| a.check_defaults());
 
@@ -1778,7 +1783,7 @@ unsafe fn step_test(h: HWND, file: PathBuf, report: &Path) -> i32 {
         .unwrap_or(0)
     };
     let press = |vk: VIRTUAL_KEY| {
-        SendMessageW(h, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+        tap(h, vk);
     };
     let seek = |along: f32| {
         with(|a| {
@@ -1973,7 +1978,7 @@ unsafe fn feature_test(h: HWND, dir: &Path, report: &Path) -> i32 {
         true
     };
     let press_key = |vk: VIRTUAL_KEY| {
-        SendMessageW(h, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+        tap(h, vk);
     };
 
     resume::restore((1, None));
@@ -2260,7 +2265,7 @@ unsafe fn about_test(h: HWND, file: PathBuf, report: &Path) -> i32 {
         None => false,
     };
     let key = |vk: VIRTUAL_KEY| {
-        SendMessageW(h, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+        tap(h, vk);
         render();
     };
     let opened = || shell::OPENED.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -2590,6 +2595,14 @@ unsafe fn demo(h: HWND, dir: &Path, out: &Path) -> i32 {
     i32::from(!ok)
 }
 
+/// A key as a test means it. SendMessage leaves the modifiers as this thread last saw them,
+/// so a Ctrl held by the person at the PC would otherwise turn an arrow into Ctrl+arrow.
+#[cfg(feature = "testhooks")]
+unsafe fn tap(h: HWND, vk: VIRTUAL_KEY) {
+    let _ = SetKeyboardState(&[0; 256]);
+    SendMessageW(h, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+}
+
 /// Drives one video through pause, seek, stepping, speed, the end and looping, and reports
 /// what the player did. The exit code is the number of checks that failed.
 #[cfg(feature = "testhooks")]
@@ -2712,9 +2725,24 @@ unsafe fn playtest(h: HWND, file: &Path, report: &Path) -> i32 {
     let (j, _, on) = state();
     expect!("play again starts over", on && (0.3..2.5).contains(&j), "{j:.2}, playing={on}");
 
+    // A seek takes as long as the file and the machine make it take: what counts is where
+    // it ends up, so these wait for that, and only so long.
+    macro_rules! wait_for {
+        ($at:ident => $ok:expr) => {{
+            let began = Instant::now();
+            loop {
+                watch(h, &mut msg, 100);
+                let $at = state().0;
+                if $ok || began.elapsed() > Duration::from_secs(6) {
+                    break $at;
+                }
+            }
+        }};
+    }
     player!(v => { v.set_loop(true); v.seek(dur - 1.0) });
-    watch(h, &mut msg, 3000);
-    let (k, _, on) = state();
+    watch(h, &mut msg, 1200);
+    let k = wait_for!(k => k < dur - 1.0);
+    let on = state().2;
     expect!("loops", on && k < dur - 1.0, "{k:.2}, playing={on}");
 
     player!(v => { v.toggle(); v.seek(0.3) });
@@ -2742,7 +2770,7 @@ unsafe fn playtest(h: HWND, file: &Path, report: &Path) -> i32 {
 
     // The arrow keys: a jump through a video filling the screen, the next file in a window.
     let press = |vk: VIRTUAL_KEY| {
-        SendMessageW(h, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+        tap(h, vk);
     };
     // The app's own UI timer, which takes the jump note down while a video is paused.
     SetTimer(h, TIMER_UI, 400, None);
@@ -2752,16 +2780,18 @@ unsafe fn playtest(h: HWND, file: &Path, report: &Path) -> i32 {
     watch(h, &mut msg, 800);
     for (name, vk, want) in [("right arrow jumps on", VK_RIGHT, 3.2), ("left arrow jumps back", VK_LEFT, 0.2), ("a jump stops at the start", VK_LEFT, 0.0)] {
         press(vk);
-        watch(h, &mut msg, 800);
-        let (at, to) = (state().0, f64::min(want, dur));
+        watch(h, &mut msg, 500);
+        let to = f64::min(want, dur);
+        let at = wait_for!(at => (at - to).abs() < 0.5);
         expect!(name, (at - to).abs() < 0.5, "{at:.2}, wanted {to:.2}");
     }
     with(|a| a.jump = None);
     press(VK_RIGHT);
     press(VK_RIGHT);
     let shown = with(|a| a.jump.map(|j| j.0)).flatten();
-    watch(h, &mut msg, 800);
-    let (at, to) = (state().0, f64::min(6.0, dur));
+    watch(h, &mut msg, 500);
+    let to = f64::min(6.0, dur);
+    let at = wait_for!(at => (at - to).abs() < 0.5);
     expect!("two quick presses add up", shown == Some(6) && (at - to).abs() < 0.5, "shown {shown:?}, at {at:.2}, wanted {to:.2}");
     watch(h, &mut msg, 800);
     expect!("the jump note goes away", with(|a| a.jump.is_none()).unwrap_or(false), "after 1.6 s");
@@ -2842,6 +2872,10 @@ fn main() {
     guard::apply();
     unsafe {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+        #[cfg(feature = "testhooks")]
+        if args.first().and_then(|a| a.to_str()).is_some_and(|a| a.ends_with("test") || matches!(a, "--shot" | "--demo" | "--walk")) {
+            defaults::sandbox_registry();
+        }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         match args.first().and_then(|a| a.to_str()) {
             Some("--install-previews") => std::process::exit(i32::from(!defaults::install_previews())),

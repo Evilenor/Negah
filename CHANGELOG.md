@@ -2,6 +2,19 @@
 
 All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org).
 
+## [2.2.0]
+
+See the [release notes](docs/release-notes/v2.2.0.md).
+
+### Added
+- CEA-608 closed captions from MP4, MOV, MKV and TS/M2TS, teletext subtitles from TS/M2TS, and the
+  subtitle tracks inside AVI, both text and DivX picture subtitles.
+- The programs are signed by The Evilenor (a self-signed certificate) and time-stamped.
+
+### Fixed
+- A window opened from Explorer's right-click menu comes to the top even when Windows will not give it
+  focus.
+
 ## [2.1.0]
 
 See the [release notes](docs/release-notes/v2.1.0.md).

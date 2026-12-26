@@ -32,11 +32,70 @@ pub struct Art {
 }
 
 pub fn decode(p: &Packet) -> Vec<Art> {
+    let d = &p.data;
+    // A DivX line starts with its times in brackets.
+    let divx = d.len() > 27 && d[0] == b'[' && d[13] == b'-' && d[26] == b']';
     match &p.dvd {
+        Some(dvd) if divx => xsub(d, dvd).into_iter().collect(),
         Some(dvd) => spu(&p.data, dvd).into_iter().collect(),
         None if p.data.first() == Some(&0x0F) => dvb(&p.data),
         None => pgs(&p.data),
     }
+}
+
+/// A DivX picture line (XSUB): a place, four colours, then run-length rows, every other one
+/// first. The first of the four is the see-through background.
+fn xsub(d: &[u8], dvd: &Dvd) -> Option<Art> {
+    let le = |at: usize| d.get(at..at + 2).map(|v| usize::from(u16::from_le_bytes([v[0], v[1]])));
+    let (w, h, x, y) = (le(27)?, le(29)?, le(31)?, le(33)?);
+    if w == 0 || h == 0 || w > SIDE || h > SIDE {
+        return None;
+    }
+    let strength = dvd.palette[0] != 0;
+    let mut colours = [[0u8; 4]; 4];
+    for (i, c) in d.get(41..53)?.chunks_exact(3).enumerate() {
+        let a = if strength { *d.get(53 + i)? } else if i == 0 { 0 } else { 255 };
+        let by = |v: u8| (u16::from(v) * u16::from(a) / 255) as u8;
+        colours[i] = [by(c[2]), by(c[1]), by(c[0]), a];
+    }
+    let bits = d.get(if strength { 57 } else { 53 }..)?;
+    let mut at = 0;
+    let take = |at: &mut usize, n: usize| {
+        let mut v = 0usize;
+        for _ in 0..n {
+            v = v << 1 | usize::from(bits.get(*at / 8).map_or(0, |b| b >> (7 - *at % 8) & 1));
+            *at += 1;
+        }
+        v
+    };
+    let mut px = vec![0u8; w * h * 4];
+    let top = (h + 1) / 2;
+    for row in 0..h {
+        if at / 8 >= bits.len() {
+            break;
+        }
+        let line = if row < top { row * 2 } else { (row - top) * 2 + 1 };
+        let mut col = 0;
+        while col < w {
+            // The leading zeros say how long the run's number is.
+            let ahead = take(&mut at.clone(), 8);
+            let size = match ahead {
+                64.. => 2,
+                16.. => 6,
+                4.. => 10,
+                _ => 14,
+            };
+            let run = take(&mut at, size);
+            let colour = take(&mut at, 2);
+            let run = if run == 0 { w - col } else { run.min(w - col) };
+            let from = (line * w + col) * 4;
+            px[from..from + run * 4].chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&colours[colour]));
+            col += run;
+        }
+        at = (at + 7) / 8 * 8;
+    }
+    let plane = (dvd.width.max((x + w) as u32), dvd.height.max((y + h) as u32));
+    Some(Art { px, w: w as u32, h: h as u32, x: x as u32, y: y as u32, plane, square: false })
 }
 
 fn be16(b: &[u8], at: usize) -> usize {

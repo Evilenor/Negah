@@ -1,17 +1,23 @@
-//! Subtitle tracks inside the video itself: Matroska and WebM, MP4 and MOV, and Blu-ray
-//! transport streams. Only subtitle data is read; picture and sound are stepped over.
+//! Subtitle tracks inside the video itself: Matroska and WebM, MP4 and MOV, AVI and transport
+//! streams, with teletext and closed captions. Sound is stepped over, and so is the picture
+//! unless captions are tucked into it.
 //! Nothing in a file is trusted: every length is checked and every loop moves forward.
 use crate::{
     captions::{language, markup, ttml, Cue, Pen, Script, Track, MOST_CUES},
+    cc608::{Captions, Picture},
     pictures::{self, Bluray, Broadcast, Dvd, Packet},
+    teletext::Teletext,
 };
 use std::{
     fs::File,
     io::{BufReader, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
+
+mod avi;
+mod closed;
 
 const MOST_TRACKS: usize = 64;
 /// The largest single line, the largest table of contents, and all pictures together.
@@ -22,6 +28,9 @@ const MOST_SAMPLES: usize = 400_000;
 
 struct Found<R: FnMut(Vec<Track>) -> bool> {
     tracks: Vec<Track>,
+    video: PathBuf,
+    /// Closed captions, whose channels become tracks as they speak.
+    captions: Captions,
     report: R,
     next: Instant,
     kept: usize,
@@ -39,6 +48,12 @@ impl<R: FnMut(Vec<Track>) -> bool> Found<R> {
         if last {
             out.retain(|t| !t.cues.is_empty());
         }
+        for (channel, cues) in self.captions.channels() {
+            let mut t = track(&self.video, channel, "", &format!("Closed captions CC{channel}"), false, false);
+            // Above every number a track of the file itself can have.
+            (t.id, t.cues) = (1 << 62 | channel, cues.to_vec());
+            out.push(t);
+        }
         out.iter_mut().for_each(Track::finish);
         self.stopped = !(self.report)(out);
         !self.stopped
@@ -53,6 +68,16 @@ impl<R: FnMut(Vec<Track>) -> bool> Found<R> {
         self.kept += size;
         (cue.start, cue.end) = (start, end);
         self.tracks[i].cues.push(cue);
+    }
+
+    /// Takes over what the teletext pages have said since the last time.
+    fn pages(&mut self, slot: usize, count: usize, teletext: &Teletext) {
+        for p in 0..count {
+            let cues = &mut self.tracks[slot + p].cues;
+            if let Some(new) = teletext.lines(p).get(cues.len()..) {
+                cues.extend_from_slice(new);
+            }
+        }
     }
 
     fn broadcast(&mut self, i: usize, dvb: &mut Broadcast, data: &[u8], start: f64) {
@@ -390,6 +415,7 @@ fn matroska<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>, 
     let base = s.at;
     let end = size.map_or(s.len, |n| base.saturating_add(n).min(s.len));
     let (mut scale, mut list, mut index, mut index_at) = (1_000_000u64, Vec::<Mkv>::new(), Vec::new(), None);
+    let mut picture = None;
     let first_cluster = loop {
         let start = s.at;
         let (id, size) = s.element()?;
@@ -413,6 +439,7 @@ fn matroska<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>, 
             }
             TRACKS => {
                 for (_, entry) in children(&s.table(size)?).filter(|c| c.0 == 0xAE) {
+                    picture = picture.or_else(|| closed::mkv_video(entry));
                     if let Some((m, t)) = mkv_track(entry, video).filter(|_| list.len() < MOST_TRACKS) {
                         list.push(m);
                         found.tracks.push(t);
@@ -424,10 +451,10 @@ fn matroska<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>, 
         }
         s.go(next)?;
     };
-    if list.is_empty() || !found.tell(false) {
+    if !found.tell(false) {
         return Some(());
     }
-    if index.is_empty() {
+    if index.is_empty() && !list.is_empty() {
         if let Some(at) = index_at.and_then(|at| base.checked_add(at)).filter(|at| *at < s.len) {
             s.go(at)?;
             if let Some((CUES, Some(n))) = s.element() {
@@ -435,8 +462,21 @@ fn matroska<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>, 
             }
         }
     }
-    let seconds = |ticks: i64| ticks.max(0) as f64 * scale as f64 / 1e9;
-    let spots = spots(&index, &list);
+    let tick = scale as f64 / 1e9;
+    if !list.is_empty() {
+        // A damaged stretch among the lines is no reason to skip the captions.
+        let _ = mkv_lines(s, found, &mut list, &index, base, first_cluster, end, tick);
+    }
+    if let Some(v) = picture {
+        closed::mkv(s, found, first_cluster, end, tick, &v)?;
+    }
+    Some(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mkv_lines<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>, list: &mut [Mkv], index: &[u8], base: u64, first_cluster: u64, end: u64, tick: f64) -> Option<()> {
+    let seconds = |ticks: i64| ticks.max(0) as f64 * tick;
+    let spots = spots(index, list);
     // mkvmerge and FFmpeg list every subtitle block, so the index alone is enough.
     if (0..list.len()).all(|i| spots.iter().any(|p| p.track == i)) {
         for p in spots {
@@ -449,8 +489,8 @@ fn matroska<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>, 
             let Some(at) = s.at.checked_add(p.inside).filter(|at| *at < s.len) else { continue };
             s.go(at)?;
             let (one, long) = match s.element() {
-                Some((BLOCK_GROUP, Some(n))) => group(s, s.at.saturating_add(n), &list),
-                Some((SIMPLE_BLOCK, Some(n))) => (block(s, s.at.saturating_add(n), &list), None),
+                Some((BLOCK_GROUP, Some(n))) => group(s, s.at.saturating_add(n), list),
+                Some((SIMPLE_BLOCK, Some(n))) => (block(s, s.at.saturating_add(n), list), None),
                 _ => continue,
             };
             if let Some((i, _, data)) = one {
@@ -478,8 +518,8 @@ fn matroska<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>, 
                 cluster = num(&s.take(n as usize)?).min(i64::MAX as u64) as i64;
                 (None, None)
             }
-            SIMPLE_BLOCK => (block(s, next, &list), None),
-            BLOCK_GROUP => group(s, next, &list),
+            SIMPLE_BLOCK => (block(s, next, list), None),
+            BLOCK_GROUP => group(s, next, list),
             _ => (None, None),
         };
         if let Some((i, relative, data)) = one {
@@ -735,7 +775,7 @@ fn mp4<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>, video
             found.tracks.push(t);
         }
     }
-    if list.is_empty() || !found.tell(false) {
+    if !found.tell(false) {
         return Some(());
     }
     // In file order, so the disk head moves one way.
@@ -782,19 +822,45 @@ fn mp4<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>, video
         t.cues.sort_by(|a, b| a.start.total_cmp(&b.start));
         t.cues.dedup_by(|a, b| a.start == b.start && a.end == b.end && a.text == b.text && a.picture.is_none());
     }
-    Some(())
+    closed::mp4(s, found, &moov, movie_scale)
 }
 
 // ---- Transport streams (.ts, .m2ts) ----
 
+/// One subtitle stream of a transport stream.
 struct Pgs {
-    dvb: bool,
     pid: usize,
+    /// Where its lines go in the list of tracks.
+    slot: usize,
+    dvb: bool,
+    /// A teletext stream and how many subtitle pages it carries.
+    teletext: Option<(Teletext, usize)>,
     pes: Vec<u8>,
     set: Vec<u8>,
     start: f64,
     bluray: Bluray,
     broadcast: Broadcast,
+}
+
+/// Seconds from the first picture's stamp. The 33-bit clock may wrap round.
+fn since(stamp: u64, base: u64) -> f64 {
+    let ticks = stamp.wrapping_sub(base) & 0x1_FFFF_FFFF;
+    if ticks > 0xFFFF_FFFF {
+        0.0
+    } else {
+        ticks as f64 / 90_000.0
+    }
+}
+
+/// The captions in the front of one picture, when it has them.
+fn captioned<R: FnMut(Vec<Track>) -> bool>(found: &mut Found<R>, coding: Picture, pes: &[u8], base: u64) -> bool {
+    let Some(time) = stamp(pes) else { return false };
+    let block = coding.scan(pes.get(9 + usize::from(pes[8])..).unwrap_or_default());
+    if block.is_empty() {
+        return false;
+    }
+    found.captions.data(since(time, base), &block);
+    true
 }
 
 /// The 90 kHz time stamp of a PES header, when it has one.
@@ -808,15 +874,20 @@ fn stamp(pes: &[u8]) -> Option<u64> {
 }
 
 /// One finished packet of a subtitle stream: segments, with 0x80 closing a screen.
-fn packet<R: FnMut(Vec<Track>) -> bool>(found: &mut Found<R>, i: usize, t: &mut Pgs, base: u64) {
+fn packet<R: FnMut(Vec<Track>) -> bool>(found: &mut Found<R>, t: &mut Pgs, base: u64) {
+    let i = t.slot;
     let pes = std::mem::take(&mut t.pes);
     let Some(time) = stamp(&pes) else { return };
-    let time = (time.wrapping_sub(base) & 0x1_FFFF_FFFF) as f64 / 90_000.0;
+    let time = since(time, base);
     let end = match be16(&pes, 4) {
         0 => pes.len(),
         n => (6 + n).min(pes.len()),
     };
     let mut at = 9 + usize::from(pes[8]);
+    if let Some((pages, count)) = &mut t.teletext {
+        pages.feed(pes.get(at..end).unwrap_or_default(), time);
+        return found.pages(i, *count, pages);
+    }
     if t.dvb {
         let data = pes.get(at..end).unwrap_or_default();
         return found.broadcast(i, &mut t.broadcast, data.strip_prefix(&[0x20, 0]).unwrap_or(data), time);
@@ -839,8 +910,8 @@ fn packet<R: FnMut(Vec<Track>) -> bool>(found: &mut Found<R>, i: usize, t: &mut 
     }
 }
 
-/// The picture stream and the Blu-ray subtitle streams of a program map.
-fn program(section: &[u8], video_path: &Path, found: &mut Vec<Track>) -> Option<(usize, Vec<Pgs>)> {
+/// The picture stream, how it is coded, and the subtitle streams of a program map.
+fn program(section: &[u8], video_path: &Path, found: &mut Vec<Track>) -> Option<(usize, Option<Picture>, Vec<Pgs>)> {
     if section.first() != Some(&2) {
         return None;
     }
@@ -848,7 +919,7 @@ fn program(section: &[u8], video_path: &Path, found: &mut Vec<Track>) -> Option<
     if section.len() < end || end < 16 {
         return None;
     }
-    let (mut video, mut list) = (0, Vec::new());
+    let (mut video, mut coding, mut list) = (0, None, Vec::new());
     let mut at = 12 + (be16(section, 10) & 0x0FFF);
     while at + 5 <= end - 4 {
         let (kind, pid) = (section[at], be16(section, at + 1) & 0x1FFF);
@@ -856,32 +927,61 @@ fn program(section: &[u8], video_path: &Path, found: &mut Vec<Track>) -> Option<
         let mut more = section.get(at + 5..at + 5 + len).unwrap_or_default();
         if matches!(kind, 0x01 | 0x02 | 0x1B | 0x24 | 0xEA) && video == 0 {
             video = pid;
+            coding = match kind {
+                0x01 | 0x02 => Some(Picture::Mpeg2),
+                0x1B => Some(Picture::H264),
+                0x24 => Some(Picture::Hevc),
+                _ => None,
+            };
         } else if matches!(kind, 0x06 | 0x90) && list.len() < MOST_TRACKS {
-            let (mut lang, mut dvb) = (String::new(), false);
+            let (mut lang, mut dvb, mut pages) = (String::new(), false, Vec::new());
             while let [tag, n, rest @ ..] = more {
                 let body = rest.get(..usize::from(*n)).unwrap_or_default();
                 if matches!(*tag, 0x0A | 0x59) && body.len() >= 3 {
                     lang = text(&body[..3]);
                     dvb |= *tag == 0x59;
                 }
+                if matches!(*tag, 0x46 | 0x56) {
+                    // Pages of types 2 and 5 are the subtitles; magazine 0 is the eighth.
+                    for e in body.chunks_exact(5).filter(|e| matches!(e[3] >> 3, 2 | 5)).take(8) {
+                        pages.push((text(&e[..3]), if e[3] & 7 == 0 { 8 } else { e[3] & 7 }, e[4]));
+                    }
+                }
                 more = rest.get(usize::from(*n)..).unwrap_or_default();
             }
-            // A private stream holds subtitles only when its descriptor says so.
-            if kind == 0x90 || dvb {
+            let slot = found.len();
+            let (mut teletext, mut dvb_stream) = (None, false);
+            if !pages.is_empty() {
+                let mut reader = Teletext::default();
+                for (lang, magazine, number) in &pages {
+                    reader.add(*magazine, *number, lang);
+                    let mut t = track(video_path, found.len() as u64 + 1, lang, &format!("Teletext {magazine}{number:02x}"), false, false);
+                    t.id = pid as u64 | u64::from(*magazine) << 16 | u64::from(*number) << 24;
+                    found.push(t);
+                }
+                teletext = Some((reader, pages.len()));
+            } else if kind == 0x90 || dvb {
+                // A private stream holds subtitles only when its descriptor says so.
                 let mut t = track(video_path, list.len() as u64 + 1, &lang, "", false, false);
                 t.id = pid as u64;
                 found.push(t);
-                let (bluray, broadcast) = (Bluray::default(), Broadcast::default());
-                list.push(Pgs { dvb: kind == 0x06, pid, pes: Vec::new(), set: Vec::new(), start: 0.0, bluray, broadcast });
+                dvb_stream = kind == 0x06;
+            } else {
+                at += 5 + len;
+                continue;
             }
+            let (bluray, broadcast) = (Bluray::default(), Broadcast::default());
+            list.push(Pgs { pid, slot, dvb: dvb_stream, teletext, pes: Vec::new(), set: Vec::new(), start: 0.0, bluray, broadcast });
         }
         at += 5 + len;
     }
-    Some((video, list))
+    Some((video, coding, list))
 }
 
 fn transport<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>, video_path: &Path, size: usize, skip: usize) -> Option<()> {
     let (mut map_pid, mut section, mut video, mut base, mut list) = (None, Vec::new(), None, None, Vec::<Pgs>::new());
+    // The front of the picture now arriving, for the captions tucked into it.
+    let (mut coding, mut head, mut pictures, mut with_captions) = (None, Vec::new(), 0, false);
     loop {
         let n = ((s.len - s.at) / size as u64).min(2048) as usize * size;
         if n == 0 {
@@ -907,28 +1007,50 @@ fn transport<R: FnMut(Vec<Track>) -> bool>(s: &mut Stream, found: &mut Found<R>,
                 } else if !section.is_empty() && section.len() < 4096 {
                     section.extend_from_slice(body);
                 }
-                if let Some((picture, tracks)) = program(&section, video_path, &mut found.tracks) {
-                    (video, list) = (Some(picture), tracks);
+                if let Some((picture, coded, tracks)) = program(&section, video_path, &mut found.tracks) {
+                    (video, coding, list) = (Some(picture), coded, tracks);
                 }
-            } else if Some(pid) == video && base.is_none() && starts {
-                base = stamp(body);
-            } else if let Some(i) = list.iter().position(|t| t.pid == pid) {
-                let t = &mut list[i];
+            } else if Some(pid) == video {
                 if starts {
-                    packet(found, i, t, base.unwrap_or(0));
+                    base = base.or_else(|| stamp(body));
+                    if let Some(c) = coding {
+                        with_captions |= captioned(found, c, &head, base.unwrap_or(0));
+                        pictures += 1;
+                        // Broadcasts that have captions send them with every picture.
+                        if !with_captions && pictures > 600 {
+                            coding = None;
+                        }
+                        head.clear();
+                        head.extend_from_slice(body);
+                    }
+                } else if coding.is_some() && !head.is_empty() && head.len() < 4096 {
+                    head.extend_from_slice(body);
+                }
+            } else if let Some(t) = list.iter_mut().find(|t| t.pid == pid) {
+                if starts {
+                    packet(found, t, base.unwrap_or(0));
                     t.pes = body.to_vec();
                 } else if !t.pes.is_empty() && t.pes.len() < BLOCK {
                     t.pes.extend_from_slice(body);
                 }
                 let want = be16(&t.pes, 4);
                 if want != 0 && t.pes.len() >= 6 + want {
-                    packet(found, i, t, base.unwrap_or(0));
+                    packet(found, t, base.unwrap_or(0));
                 }
             }
         }
-        // Without subtitle streams, or without a program map at all, there is nothing to do.
-        if (video.is_some() && list.is_empty()) || (video.is_none() && s.at > 32 << 20) || !found.tell(false) {
+        // Without subtitle streams or captions, or without a program map at all, there is nothing to do.
+        if (video.is_some() && list.is_empty() && coding.is_none()) || (video.is_none() && s.at > 32 << 20) || !found.tell(false) {
             break;
+        }
+    }
+    if let Some(c) = coding {
+        captioned(found, c, &head, base.unwrap_or(0));
+    }
+    for t in &mut list {
+        if let Some((pages, count)) = &mut t.teletext {
+            pages.finish();
+            found.pages(t.slot, *count, pages);
         }
     }
     Some(())
@@ -944,19 +1066,22 @@ pub fn read(video: &Path, report: impl FnMut(Vec<Track>) -> bool) {
     if s.go(0).is_none() {
         return;
     }
-    let mut found = Found { tracks: Vec::new(), report, next: Instant::now(), kept: 0, stopped: false };
+    let mut found = Found { tracks: Vec::new(), video: video.to_path_buf(), captions: Captions::default(), report, next: Instant::now(), kept: 0, stopped: false };
     let packets = [(188, 0), (192, 4)].into_iter().find(|&(n, k)| (0..3).all(|i| head.get(k + i * n) == Some(&0x47)));
     // What was read before a damaged spot is still worth showing, so the result is not asked.
     let _ = if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
         matroska(&mut s, &mut found, video)
     } else if matches!(head.get(4..8), Some(b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip")) {
         mp4(&mut s, &mut found, video)
+    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"AVI ") {
+        avi::read(&mut s, &mut found, video)
     } else if let Some((size, skip)) = packets {
         transport(&mut s, &mut found, video, size, skip)
     } else {
         None
     };
-    if !found.tracks.is_empty() {
+    found.captions.finish();
+    if !found.tracks.is_empty() || found.captions.channels().next().is_some() {
         found.tell(true);
     }
 }
@@ -978,9 +1103,11 @@ mod real_videos {
             });
             println!("== {}: {} tracks", f.file_name().unwrap().to_string_lossy(), tracks.len());
             for t in tracks {
-                let c = &t.cues[0];
-                let pieces = c.picture.as_ref().map(|p| crate::pictures::decode(p).iter().map(|b| (b.x, b.y, b.w, b.h)).collect::<Vec<_>>());
-                println!("   {} [{}] n={} {:.2}-{:.2} {:?} {:?}", t.name, t.lang, t.cues.len(), c.start, c.end, c.text, pieces);
+                println!("   {} [{}] n={}", t.name, t.lang, t.cues.len());
+                for c in t.cues.iter().take(4) {
+                    let pieces = c.picture.as_ref().map(|p| crate::pictures::decode(p).iter().map(|b| (b.x, b.y, b.w, b.h, b.px.chunks(4).filter(|p| p[3] != 0).count())).collect::<Vec<_>>());
+                    println!("      {:.2}-{:.2} {:?} {:?}", c.start, c.end, c.text, pieces);
+                }
             }
         }
     }

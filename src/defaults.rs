@@ -303,6 +303,7 @@ pub unsafe fn set_menu(want: Menu) {
 
 /// Adds the entries on a normal start, or brings them up to date. The registered copy owns
 /// them, so a second copy run from somewhere else does not take them over.
+#[cfg_attr(feature = "testhooks", allow(dead_code))]
 pub unsafe fn keep_entries() {
     let want = menu();
     if !want.open && !want.private {
@@ -408,6 +409,18 @@ pub unsafe fn set_u32(name: &str, val: u32) {
         Some(&val as *const _ as _),
         std::mem::size_of::<u32>() as u32,
     );
+}
+
+/// A test run gets an empty registry of its own, so it can never change the person's
+/// settings or point their right-click entries at a test build.
+#[cfg(feature = "testhooks")]
+pub unsafe fn sandbox_registry() {
+    const HOME: PCWSTR = w!("Software\\NegahTests");
+    let _ = RegDeleteTreeW(HKEY_CURRENT_USER, HOME);
+    let mut key = HKEY::default();
+    let made = RegCreateKeyW(HKEY_CURRENT_USER, HOME, &mut key) == WIN32_ERROR(0);
+    // Rather no run at all than one on the real settings.
+    assert!(made && RegOverridePredefKey(HKEY_CURRENT_USER, key) == WIN32_ERROR(0), "no test registry");
 }
 
 /// Files opened through Negah are left out of Windows' Recent list and jump lists.
