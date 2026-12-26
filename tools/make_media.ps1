@@ -65,4 +65,7 @@ Get-ChildItem "$work\*.png" | ForEach-Object {
     ffmpeg -v error -y -i $_.FullName -c:v libwebp -q:v 92 (Join-Path $media "$($_.BaseName).webp")
 }
 ffmpeg -v error -y -f concat -safe 0 -i "$work\demo\list.txt" -vf 'scale=1000:-2:flags=lanczos' -fps_mode vfr -c:v libwebp_anim -q:v 78 -loop 0 "$media\demo.webp"
+python "$PSScriptRoot\make_showcase.py"
+if ($LASTEXITCODE -ne 0) { throw 'showcase failed' }
+
 Get-ChildItem $media | Select-Object Name, @{n = 'KB'; e = { [int]($_.Length / 1KB) } }

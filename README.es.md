@@ -27,7 +27,7 @@ Visor y editor de fotos y vídeos para Windows 11. [♥ Apoyar](https://the-evil
 - **Abre casi todo:** formatos de imagen comunes y modernos, RAW de cámara, SVG y decenas de contenedores de vídeo.
 - **Pensado para imágenes en movimiento:** pausa un GIF, APNG o WebP animado y avanza o retrocede fotograma a fotograma; también clips cortos sin sonido (con FFmpeg).
 - **Tamaño coherente:** todo se ajusta a la ventana; con `1` ves los píxeles reales.
-- **Edición integrada:** recortar, enderezar, ajustar, filtros, retoque, dibujo y cambio de tamaño.
+- **Un editor de verdad, todo local:** Enhance con un clic, eliminación de objetos, corrección de manchas, luz y color, filtros, recorte, anotaciones y tamaño, en tu PC y en Rust puro.
 - **Instantáneo:** un ejecutable nativo de menos de 10 MB (unos 4 MB de descarga) que decodifica por adelantado las imágenes vecinas.
 - **Rust puro:** el visor y la vista previa del Explorador están escritos por completo en Rust. Sin Electron, sin .NET, sin servicios en segundo plano.
 - **Sustituye a Fotos de Windows:** ver, presentación, recortar, ajustar, filtros, anotar, redimensionar e imprimir. No tiene biblioteca de fotos, sincronización en la nube, herramientas de IA ni recorte de vídeo.
@@ -35,6 +35,35 @@ Visor y editor de fotos y vídeos para Windows 11. [♥ Apoyar](https://the-evil
 | Explorar | Editar |
 |---|---|
 | ![Tema oscuro](docs/media/main.webp) | ![Panel de filtros](docs/media/edit.webp) |
+
+## El editor
+
+Pulsa **E** sobre cualquier foto. Todo lo siguiente se procesa **en tu PC, en Rust puro**: sin nube, sin cuenta y sin subir nada. Ves una vista previa en directo y al guardar se genera la imagen a resolución completa.
+
+### Enhance con un clic
+
+![Un atardecer velado antes y después de un clic en Enhance](docs/media/enhance.webp)
+
+Una foto plana o velada recupera profundidad con un clic. Enhance fija los puntos negro y blanco, corrige con suavidad las dominantes de color, aclara los tonos medios, añade contraste local y nitidez y aviva los colores apagados, mientras los fondos oscuros siguen oscuros. No es un modelo de IA, así que no inventa detalles. Usa **Undo** o mantén **Compare** para ver el original.
+
+### Eliminar objetos y corregir manchas
+
+![Un globo sobre un bosque con niebla antes y después de eliminarlo](docs/media/remove.webp)
+
+Pinta sobre lo que no quieres y Negah reconstruye la zona a partir de su entorno con PatchMatch multiescala (Barnes et al.) y votación coherente de parches (Wexler et al.), escritos desde cero en Rust. Para manchas pequeñas basta un clic con **Spot heal**. Los patrones regulares marcados, como los reflejos a rayas, pueden dejar algún rastro.
+
+### El resto de herramientas
+
+| Herramienta | Qué ofrece |
+|---|---|
+| **Luz y color** | Exposición, brillo, contraste, altas luces, sombras, saturación, calidez, matiz, viñeta |
+| **Filtros** | Vivid, Warm, Cool, Soft, Mono, Noir, Sepia, con intensidad ajustable |
+| **Recorte** | Libre o con proporciones fijas, enderezado hasta 45°, giro y volteo |
+| **Anotaciones** | Lápiz y resaltador en seis colores |
+| **Tamaño y exportación** | Remuestreo Lanczos; JPEG, PNG, WebP sin pérdida, BMP o TIFF, con estimación del tamaño |
+| **Red de seguridad** | Deshacer y rehacer, mantener para comparar, guardar como archivo nuevo |
+
+Las próximas versiones traerán más herramientas y mejoras de edición. Las ideas son bienvenidas en [Issues](https://github.com/Evilenor/Negah/issues).
 
 ## Instalación
 

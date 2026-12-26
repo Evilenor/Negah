@@ -5,7 +5,8 @@
 # Negah · نگاه
 
 **The private, instant replacement for Windows Photos, written in pure Rust.**<br>
-A photo and video viewer and editor for Windows 11. No telemetry, no history of what you open, online only when you ask.
+A photo and video viewer for Windows 11 with a real editor built in: one-click Enhance, object removal and more.<br>
+No telemetry, no history of what you open, online only when you ask.
 
 [![Release](https://img.shields.io/github/v/release/Evilenor/Negah?style=flat-square&color=000)](https://github.com/Evilenor/Negah/releases/latest)
 ![Windows 11](https://img.shields.io/badge/Windows-11%20x64-000?style=flat-square)
@@ -39,7 +40,36 @@ A photo and video viewer and editor for Windows 11. No telemetry, no history of 
 
 **Consistent viewing.** Every file fits the window, small or huge. One key shows real pixels.
 
-**Edit without leaving.** Crop, straighten, adjust, filter, retouch, draw and resize, then save a copy.
+**A real editor, all local.** One-click Enhance, object removal, spot healing, light and colour controls, filters, crop, markup and resize, processed on your PC in pure Rust. [See the editor](#the-editor).
+
+## The editor
+
+Press **E** on any photo. Everything below is processed **on your PC, in pure Rust**: no cloud, no account, no upload. You see a live preview while you work, and saving renders the picture at full resolution.
+
+### One-click Enhance
+
+![A flat, hazy sunset before and after one click of Enhance](docs/media/enhance.webp)
+
+A flat or hazy shot gets its depth back in one click. Enhance sets the black and white points, gently corrects colour casts, lifts midtones, adds local contrast and sharpness, and wakes up muted colours, while dark backgrounds stay dark. It is not an AI model, so it does not make up detail. **Undo** it, or hold **Compare** to see the original.
+
+### Object removal and spot healing
+
+![A balloon over a misty forest before and after Remove object](docs/media/remove.webp)
+
+Paint over what you do not want and Negah rebuilds the area from its surroundings, using multi-scale PatchMatch (Barnes et al.) with coherent patch voting (Wexler et al.), written from scratch in Rust. For small blemishes, one click with **Spot heal** is enough. Strong regular patterns, such as striped reflections, can still leave a trace.
+
+### And the rest of the toolbox
+
+| Tool | What you get |
+|---|---|
+| **Light and colour** | Exposure, brightness, contrast, highlights, shadows, saturation, warmth, tint, vignette |
+| **Filters** | Vivid, Warm, Cool, Soft, Mono, Noir, Sepia, with adjustable intensity |
+| **Crop** | Free or fixed ratios, straighten up to 45°, rotate, flip |
+| **Markup** | Pen and highlighter in six colours |
+| **Resize and export** | Lanczos resampling; JPEG, PNG, lossless WebP, BMP or TIFF, with a file-size estimate |
+| **Safety net** | Undo and redo, hold to compare, save as a new file |
+
+More editing tools and refinements are coming in the next releases. Ideas are welcome in [Issues](https://github.com/Evilenor/Negah/issues).
 
 ## Screenshots
 
@@ -141,6 +171,8 @@ The result is `target\release\negah.exe`. See [CONTRIBUTING.md](CONTRIBUTING.md)
 **How do updates work?** Open **⋯ → About Negah** (or press F1) and choose **Check for updates**. If there is a newer release, Negah links to it. It never downloads or installs anything by itself.
 
 **Is it a Windows Photos replacement?** Yes, for viewing and everyday editing. It can take over image and video types and adds *Edit with Negah* to the context menu. See [Replace Windows Photos](#replace-windows-photos).
+
+**Is Enhance AI? Are my photos uploaded?** No to both. Enhance computes tone, colour and sharpness from your own pixels, on your PC; there is no model and no server.
 
 **Is it free?** Yes. It is open source under the MIT licence, with no ads. [Support](#support-negah) is optional.
 
