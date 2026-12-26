@@ -1,7 +1,8 @@
 //! Application state and commands. Anything that opens a modal loop is returned as `Modal`
 //! so it runs while the state is not borrowed.
+use crate::{captions, draw::Reveal, embedded, picker, pictures, resume};
 use crate::{export::{self, Format}, field::Field, resize::Resize, decode::{self, Image}, defaults, editor::{self, Editor, ASPECTS, STRAIGHTEN}, gfx::*, loader::*, shell, theme::Theme, video::{self, Engine, Video}, anim, stream, jobs::{self, Kind}, probe, winrt, update::{self, Check}, install};
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::Instant};
+use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc}, time::Instant};
 use windows::{
     core::*,
     Win32::{Foundation::*, Graphics::Direct2D::ID2D1Bitmap1, Media::MediaFoundation::*, UI::{Shell::*, WindowsAndMessaging::*}},
@@ -13,6 +14,11 @@ pub const TIMER_SLIDE: usize = 2;
 pub const TIMER_UI: usize = 3;
 /// Runs only while the support heart is beating.
 pub const TIMER_BEAT: usize = 5;
+pub const TIMER_CORNER: usize = 6;
+/// Its own, so the hint in the other corner cannot put off a frame of the tools.
+pub const TIMER_TOOLS: usize = 7;
+/// How long "Resumed at ..." offers to start over.
+pub const RESUMED_SHOWN: std::time::Duration = std::time::Duration::from_secs(7);
 /// Windows' player is given this long to show a picture.
 const TIMER_STUCK: usize = 4;
 
@@ -52,6 +58,7 @@ enum Why {
 pub enum Fly {
     More,
     Zoom,
+    Subs,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,10 +66,21 @@ pub enum Cmd {
     Open, Prev, Next, ZoomIn, ZoomOut, ZoomTo(u32), Fit, Actual, Rotate, Flip, Crop, ApplyCrop, Save, Delete,
     Copy, CopyPath, Print, Share, ScanText, Wallpaper, LockScreen, Rename, Reveal, OpenWith, Info, Film,
     Slideshow, Full, Settings, Menu(Fly), CloseMenu, Edit, EditTab(usize), EditClose, EditReset, EditSave,
-    Aspect(usize), Filter(usize), ResetSlider(usize), SetAs, ResizeOpen, ResizeCancel, ResizeSave, ResizeLink, ResizeFocus(u8), ResizeDrop(u8), ResizePick(u8), Minimize, Maximize, Close, PlayPause, Back10,
-    Fwd10, FrameBack, FrameFwd, Mute, Loop, Speed, Theme(u32), Style(u32), Accent(u32), Corners(u32), SetDefault, DismissBanner, Unregister, Welcome, Previews, Item(usize),
+    Aspect(usize), Filter(usize), ResetSlider(usize), SetAs, ResizeOpen, ResizeCancel, ResizeSave, ResizeLink, ResizeFocus(u8), ResizeDrop(u8), ResizePick(u8), Minimize, Maximize, Close, PlayPause, Back,
+    Fwd, JumpBy(u32), FrameBack, FrameFwd, Mute, Loop, Speed, Theme(u32), Style(u32), Accent(u32), Corners(u32), SetDefault, DismissBanner, Unregister, Welcome, Previews, Item(usize),
     Escape, Block, Privacy, Undo, Redo, Compare, Auto, Spot(bool), Colour(usize), Marker(bool),
     About, Support, CheckUpdate, InstallUpdate, Restart, Link(Link),
+    Vanish, Tab(u8), ResumeSet(bool), MenuSet(u8, u8), ForgetPlaces, StartOver, SubOpen, SubToggle, SubTrack(u8), SubShift(i8), SubSet(u8, u8), SubSettings,
+    Pick(u8), Choose(u32), FontFile, Fill, Tuck, SubReset,
+}
+
+/// The jump lengths offered in Settings, in seconds.
+pub const JUMPS: [u32; 6] = [3, 5, 10, 15, 30, 60];
+/// How long a jump stays written over the video.
+pub const JUMP_SHOWN: std::time::Duration = std::time::Duration::from_millis(900);
+
+fn jump_length(saved: u32) -> u32 {
+    if JUMPS.contains(&saved) { saved } else { 5 }
 }
 
 /// The fixed addresses the About card opens in the browser.
@@ -75,6 +93,8 @@ pub enum Link {
 }
 
 pub enum Modal {
+    SubOpen,
+    FontOpen,
     OpenDialog,
     /// `original` is the untouched file, when it can simply be copied. `only` offers `format` alone.
     SaveAs { make: editor::Make, name: String, original: Option<PathBuf>, format: Format, only: bool, quality: u8 },
@@ -150,8 +170,48 @@ pub struct App {
     pub mouse: (f32, f32),
     pub last_move: Instant,
     pub toast: Option<(String, Instant)>,
+    /// Seconds to jump through a video, and the jump being shown: how far, when, which player.
+    pub step: u32,
+    pub jump: Option<(i32, Instant, u32)>,
+    /// Settings: the tab showing, and how tall it was last drawn.
+    pub tab: u8,
+    pub tab_height: f32,
+    /// The video on screen, told apart so that where it is left can be noted.
+    print: Option<(PathBuf, resume::Print)>,
+    kept: Instant,
+    /// The second this video is being picked up at, and since when that is on screen.
+    back_at: Option<f64>,
+    pub resumed: Option<(f64, Instant)>,
+    /// How many videos are remembered.
+    pub places: usize,
+    pub style: captions::Style,
+    pub tracks: Vec<captions::Track>,
+    pub track: Option<usize>,
+    /// Seconds the subtitles are held back.
+    pub delay: f64,
+    /// The close button hidden in the corner of a full screen.
+    pub corner: Reveal,
+    /// The tools hidden in the other corner of a full screen.
+    pub tools: Reveal,
+    /// Picture subtitles drawn last, decoded.
+    pub art: RefCell<Vec<(usize, Vec<(ID2D1Bitmap1, pictures::Art)>)>>,
+    /// The list on screen (0 none, else one of `picker`'s), and what was typed into it.
+    pub pick: u8,
+    pub pick_scroll: f32,
+    pub find: String,
+    pub families: Vec<String>,
+    /// Counts the files shown, so reading subtitles out of an earlier one stops.
+    reading: Arc<AtomicU32>,
+    /// No subtitles were chosen by hand for this video yet.
+    auto_track: bool,
+    /// When full screen began to point out its corner.
+    pub corner_hint: Option<Instant>,
     /// Maximum privacy is on.
     pub private: bool,
+    /// Opened with "Open privately": stays private whatever the switch says.
+    pub locked: bool,
+    /// The playlist is files chosen together, not a folder.
+    picked: bool,
     /// Kept apart from the side panels, which are drawn behind Settings.
     pub settings_scroll: f32,
     /// When "Turn off" was first clicked: turning it off takes a second click.
@@ -224,7 +284,7 @@ impl App {
         loader.set_window(hwnd);
         let empty = rect(0.0, 0.0, 0.0, 0.0);
         let mut app = App {
-            private: false, privacy_armed: None, settings_scroll: 0.0, about: false, about_scroll: 0.0, update: Check::Idle, beat: None, lively: motion_allowed(), born: Instant::now(), logo: None,
+            private: false, locked: false, picked: false, privacy_armed: None, settings_scroll: 0.0, about: false, about_scroll: 0.0, update: Check::Idle, beat: None, lively: motion_allowed(), born: Instant::now(), logo: None,
             hwnd, gfx: Gfx::new(hwnd, w, h)?, theme: Theme::load(theme_mode), theme_mode,
             files: Vec::new(), index: 0, loader, cache: HashMap::new(), errors: HashMap::new(), thumbs: HashMap::new(),
             bmp: None, frame: 0, edited: None, video: None, video_error: None,
@@ -232,7 +292,8 @@ impl App {
             full: false, info: false, film: defaults::get_u32("Filmstrip", 1) != 0, settings: false,
             banner: false, slideshow: false, meta: Vec::new(), defaults: (0, 0),
             welcome: false, welcome_scroll: 0.0, common: [false; 7], previews: false, previews_possible: defaults::previews_possible(),
-            peeks: HashMap::new(), warm: crate::warm::Warm::new(), early: None, fit: 1.0, overflow: Vec::new(), menu_scroll: 0.0, panel_scroll: 0.0, panel_box: empty, stroke: Vec::new(), ink: 2, marker: false, erasing: false, comparing: false, mouse: (-1.0, -1.0), last_move: Instant::now(), toast: None, hits: Vec::new(),
+            peeks: HashMap::new(), warm: crate::warm::Warm::new(), early: None, fit: 1.0, overflow: Vec::new(), menu_scroll: 0.0, panel_scroll: 0.0, panel_box: empty, stroke: Vec::new(), ink: 2, marker: false, erasing: false, comparing: false, mouse: (-1.0, -1.0), last_move: Instant::now(), toast: None, jump: None, step: jump_length(defaults::get_u32("Jump", 5)), hits: Vec::new(),
+            tab: 0, tab_height: 0.0, print: None, kept: Instant::now(), back_at: None, resumed: None, places: 0, style: captions::Style::load(), tracks: Vec::new(), track: None, delay: 0.0, corner: Reveal::default(), tools: Reveal::default(), art: Default::default(), pick: 0, pick_scroll: 0.0, find: String::new(), families: Vec::new(), reading: Default::default(), auto_track: true, corner_hint: None,
             canvas: empty, image_rect: empty, seek_bar: empty, volume_bar: empty, zoom_bar: empty, drag: Drag::None,
             volume: defaults::get_u32("Volume", 80) as f64 / 100.0,
             muted: defaults::get_u32("Muted", 0) != 0,
@@ -256,9 +317,14 @@ impl App {
         }
     }
 
+    pub unsafe fn lock_private(&mut self) {
+        self.locked = true;
+        self.set_private(true);
+    }
+
     /// Another Negah window may have flipped the switch.
     pub unsafe fn sync_privacy(&mut self) {
-        let on = crate::privacy::is_on();
+        let on = self.locked || crate::privacy::is_on();
         if on != self.private {
             self.set_private(on);
         }
@@ -343,6 +409,7 @@ impl App {
         let path = std::path::absolute(&path).unwrap_or(path);
         let folder = path.is_dir();
         self.files = if folder { Vec::new() } else { vec![path.clone()] };
+        self.picked = false;
         self.index = 0;
         self.cache.clear();
         self.peeks.clear();
@@ -354,6 +421,18 @@ impl App {
             let files = folder_list(&path, folder);
             Box::new(move |a: &mut App| unsafe { a.listed(id, files) })
         });
+    }
+
+    /// Several files chosen together are the playlist, not the folder around the first.
+    pub unsafe fn open_list(&mut self, files: Vec<PathBuf>) {
+        let Some(first) = files.first().cloned() else { return };
+        self.open(first);
+        if files.len() > 1 {
+            // The folder listing `open` asked for is no longer wanted.
+            self.scan = self.scan.wrapping_add(1);
+            (self.files, self.picked) = (files, true);
+            self.prefetch();
+        }
     }
 
     unsafe fn listed(&mut self, id: u32, mut files: Vec<PathBuf>) {
@@ -376,6 +455,7 @@ impl App {
     }
 
     pub unsafe fn show(&mut self) {
+        self.keep_place();
         self.zoom = None;
         self.pan = (0.0, 0.0);
         self.turns = 0;
@@ -395,6 +475,11 @@ impl App {
         self.live = None;
         self.video = None;
         self.video_error = None;
+        (self.print, self.back_at, self.resumed) = (None, None, None);
+        (self.track, self.delay, self.auto_track, self.pick) = (None, 0.0, true, 0);
+        self.tracks.clear();
+        self.art.borrow_mut().clear();
+        self.reading.fetch_add(1, Relaxed);
         self.size = None;
         self.clip = false;
         self.partial = false;
@@ -411,6 +496,7 @@ impl App {
         self.clip = disguised || decode::is_video(&path) || (!decode::is_supported(&path) && probe::sniff(&path).is_some());
         if self.clip {
             self.open_video(0.0);
+            self.find_captions();
         }
         let p = path.clone();
         jobs::run(self.hwnd, Kind::Work, move || {
@@ -491,6 +577,8 @@ impl App {
         self.video_error = None;
         let Some(path) = self.path().cloned() else { return };
         self.resume = (start > 0.0).then_some(start);
+        (self.back_at, self.resumed) = (None, None);
+        let recall = !self.private && !self.slideshow && resume::enabled();
         crate::mark("v-open");
         // The first picture is read before the player exists: while the player loads,
         // Media Foundation holds up other readers for as long as the audio takes.
@@ -503,7 +591,15 @@ impl App {
             let first = early.or_else(|| (look && found.is_ok())
                 .then(|| std::panic::catch_unwind(|| unsafe { decode::wic_factory().ok().and_then(|w| video::poster(&w, &path)) }).ok().flatten())
                 .flatten());
+            let print = recall.then(|| resume::print(&path)).flatten();
+            let left = print.as_ref().filter(|_| start == 0.0).and_then(|p| unsafe { resume::find(p) });
             Box::new(move |a: &mut App| unsafe {
+                if a.path() == Some(&path) && a.video.is_none() {
+                    a.print = print.map(|p| (path.clone(), p));
+                    if left.is_some() {
+                        (a.resume, a.back_at) = (left, left);
+                    }
+                }
                 if let Some(p) = first.filter(|_| a.path() == Some(&path)) {
                     a.bmp = None;
                     a.peeks.insert(path.clone(), Arc::new(p));
@@ -636,6 +732,13 @@ impl App {
         match id {
             // Each tick only asks for the next frame.
             TIMER_BEAT => {}
+            // One frame of the corner button easing in; drawing asks for the next.
+            TIMER_CORNER => {
+                let _ = KillTimer(self.hwnd, TIMER_CORNER);
+            }
+            TIMER_TOOLS => {
+                let _ = KillTimer(self.hwnd, TIMER_TOOLS);
+            }
             TIMER_SLIDE => {
                 // Someone looking at one frame is not hurried along.
                 if !self.playing() && !self.motion().is_some_and(|p| !p.playing()) {
@@ -651,6 +754,16 @@ impl App {
             _ => {
                 if self.toast.as_ref().is_some_and(|t| t.1.elapsed().as_secs() >= 3) {
                     self.toast = None;
+                }
+                if self.jump.is_some_and(|j| j.1.elapsed() >= JUMP_SHOWN) {
+                    self.jump = None;
+                }
+                if self.resumed.is_some_and(|r| r.1.elapsed() >= RESUMED_SHOWN) {
+                    self.resumed = None;
+                }
+                // Kept while playing too, so a power cut loses seconds and not the place.
+                if self.kept.elapsed().as_secs() >= 10 && self.playing() {
+                    self.keep_place();
                 }
             }
         }
@@ -689,8 +802,11 @@ impl App {
             self.wake();
             if let (Some(t), Some(v)) = (self.resume.take(), &mut self.video) {
                 v.seek(t);
+                if self.back_at == Some(t) {
+                    self.resumed = Some((t, Instant::now()));
+                }
             }
-            let slideshow = self.slideshow;
+            let slideshow = self.slideshow || self.picked;
             if let Some(v) = self.video.as_mut().filter(|v| !v.has_audio()) {
                 if !slideshow && goes_round(v.duration()) {
                     v.set_loop(true);
@@ -699,7 +815,7 @@ impl App {
             }
         } else if let Some(v) = &mut self.video {
             v.invalidate();
-            if event == MF_MEDIA_ENGINE_EVENT_ENDED.0 as u32 && self.slideshow {
+            if event == MF_MEDIA_ENGINE_EVENT_ENDED.0 as u32 && (self.slideshow || self.picked && self.index + 1 < self.files.len()) {
                 self.step(1);
             }
         }
@@ -755,8 +871,11 @@ impl App {
             }
             return;
         };
-        let round = !found.info.audio && goes_round(found.info.duration) && !self.slideshow;
+        let round = !found.info.audio && goes_round(found.info.duration) && !self.slideshow && !self.picked;
         let resume = self.resume.take();
+        if let Some(t) = resume.filter(|t| self.back_at == Some(*t)) {
+            self.resumed = Some((t, Instant::now()));
+        }
         let at = self.video.as_ref().map(|v| v.position()).filter(|p| *p > 0.0).or(resume).unwrap_or(0.0);
         let _ = KillTimer(self.hwnd, TIMER_STUCK);
         let mut video = Video::Ffmpeg(stream::Player::new(self.hwnd, found, at));
@@ -766,6 +885,150 @@ impl App {
         self.video_error = None;
         self.video = Some(video);
         self.wake();
+    }
+
+    /// Notes where the video is, or drops the note once it is as good as finished.
+    pub unsafe fn keep_place(&mut self) {
+        self.kept = Instant::now();
+        let (Some((_, print)), Some(v)) = (&self.print, &self.video) else { return };
+        // Nothing is learned before the first picture, or on the way to a remembered place.
+        if self.private || self.slideshow || self.resume.is_some() || !v.started() {
+            return;
+        }
+        resume::keep(print, resume::worth(v.position(), v.duration()));
+    }
+
+    /// Subtitle files lying with this video and the tracks inside it, read off the UI thread.
+    pub fn find_captions(&mut self) {
+        let Some(path) = self.path().cloned().filter(|_| self.clip) else { return };
+        let code = self.style.code;
+        let video = path.clone();
+        jobs::run(self.hwnd, Kind::Work, move || {
+            let found: Vec<captions::Track> = captions::beside(&video).iter().flat_map(|p| captions::load(p, code)).collect();
+            Box::new(move |a: &mut App| a.captions_found(video, found))
+        });
+        // A long film takes a while to go through: lines arrive as they are read.
+        let (reading, mine, window) = (self.reading.clone(), self.reading.load(Relaxed), self.hwnd.0 as isize);
+        std::thread::spawn(move || {
+            embedded::read(&path, |tracks| {
+                if reading.load(Relaxed) != mine {
+                    return false;
+                }
+                let video = path.clone();
+                jobs::send(window, Box::new(move |a: &mut App| a.embedded_found(video, tracks)));
+                true
+            })
+        });
+    }
+
+    fn chosen(&self) -> Option<(PathBuf, u64)> {
+        self.track.and_then(|i| self.tracks.get(i)).map(|t| (t.path.clone(), t.id))
+    }
+
+    /// Keeps the chosen track chosen as the list grows. Until the person picks one, a file
+    /// lying with the video comes first, then the best track inside it.
+    fn settle(&mut self, chosen: Option<(PathBuf, u64)>) {
+        self.track = chosen.and_then(|(path, id)| self.tracks.iter().position(|t| t.path == path && t.id == id));
+        if self.auto_track && self.style.on {
+            self.track = self.usual_track();
+        }
+    }
+
+    /// The track taken when nobody has chosen: a file lying with the video, else the best inside it.
+    pub fn usual_track(&self) -> Option<usize> {
+        let video = self.path();
+        (0..self.tracks.len()).min_by_key(|&i| {
+            let inside = Some(&self.tracks[i].path) == video;
+            (inside, if inside { self.tracks[i].wish() } else { 0 })
+        })
+    }
+
+    /// The tracks in the order they are offered: the usual one first, so it is never lost.
+    pub fn listed_tracks(&self) -> Vec<usize> {
+        let usual = self.usual_track();
+        usual.into_iter().chain((0..self.tracks.len()).filter(|i| Some(*i) != usual)).collect()
+    }
+
+    /// Grows the picture until nothing black is left around it; a second time goes back.
+    fn fill_screen(&mut self) {
+        let (c, r) = (self.canvas, self.image_rect);
+        let (rw, rh) = (r.right - r.left, r.bottom - r.top);
+        if rw < 1.0 || rh < 1.0 {
+            return;
+        }
+        let more = ((c.right - c.left) / rw).max((c.bottom - c.top) / rh);
+        let filled = self.zoom.is_some() && (more - 1.0).abs() < 0.005;
+        self.zoom = (!filled).then(|| self.scale_now * more);
+        self.pan = (0.0, 0.0);
+    }
+
+    fn captions_found(&mut self, path: PathBuf, found: Vec<captions::Track>) {
+        if self.path() != Some(&path) {
+            return;
+        }
+        let chosen = self.chosen();
+        for t in found {
+            if !self.tracks.iter().any(|x| x.path == t.path && x.id == t.id) {
+                self.tracks.push(t);
+            }
+        }
+        self.settle(chosen);
+    }
+
+    fn embedded_found(&mut self, path: PathBuf, found: Vec<captions::Track>) {
+        if self.path() != Some(&path) {
+            return;
+        }
+        let chosen = self.chosen();
+        self.tracks.retain(|t| t.path != path);
+        self.tracks.extend(found);
+        self.settle(chosen);
+    }
+
+    /// Reads the files again, after the encoding was changed.
+    unsafe fn reread(&mut self) {
+        let video = self.path().cloned();
+        let code = self.style.code;
+        for t in self.tracks.iter_mut().filter(|t| Some(&t.path) != video.as_ref()) {
+            if let Some(again) = captions::load(&t.path, code).into_iter().find(|x| x.id == t.id) {
+                *t = again;
+            }
+        }
+    }
+
+    /// Subtitles on (the best there is) or off.
+    unsafe fn show_captions(&mut self, on: bool) {
+        self.style.set(captions::ON, u8::from(on));
+        self.auto_track = on;
+        self.track = None;
+        self.settle(None);
+    }
+
+    /// A file the person chose or dropped.
+    pub unsafe fn add_captions(&mut self, file: PathBuf) {
+        if !self.clip {
+            return self.say("Open a video first, then its subtitles");
+        }
+        let found = captions::load(&file, self.style.code);
+        let Some((path, name)) = found.first().map(|t| (t.path.clone(), t.name.clone())) else { return self.say("No subtitles could be read from that file") };
+        self.tracks.retain(|x| x.path != path);
+        self.tracks.splice(0..0, found);
+        self.style.set(captions::ON, 1);
+        (self.track, self.auto_track) = (Some(0), false);
+        self.say(format!("Subtitles: {name}"));
+    }
+
+    /// A font file of the person's, for subtitles.
+    pub unsafe fn use_font_file(&mut self, file: &Path) {
+        let file = file.display().to_string();
+        match self.gfx.family_of(&file) {
+            Some(family) => {
+                self.style.set_font(&family, &file);
+                self.pick = 0;
+                self.say(format!("Subtitle font: {family}"));
+            }
+            None => self.say("That file could not be read as a font"),
+        }
     }
 
     pub unsafe fn step(&mut self, d: isize) {
@@ -781,6 +1044,10 @@ impl App {
             return;
         }
         if let Some(i) = self.files.iter().position(|p| p == path) {
+            // A deleted video is not remembered.
+            if let Some((_, print)) = self.print.take().filter(|p| p.0 == path) {
+                resume::keep(&print, None);
+            }
             self.files.remove(i);
             self.cache.remove(path);
             self.thumbs.remove(path);
@@ -841,8 +1108,16 @@ impl App {
             return;
         }
         let id = self.scan;
+        let chosen = self.picked.then(|| self.files.clone());
         jobs::run(self.hwnd, Kind::Shell, move || {
-            let files = folder_list(&current, false);
+            // A chosen list stays as chosen: only files that are gone leave it.
+            let files = match chosen {
+                Some(mut list) => {
+                    list.retain(|p| p.exists());
+                    list
+                }
+                None => folder_list(&current, false),
+            };
             let gone = !current.exists();
             Box::new(move |a: &mut App| unsafe { a.rescanned(id, &current, files, gone) })
         });
@@ -1387,6 +1662,7 @@ impl App {
                 }
             }
             Cmd::Full => return Some(Modal::Fullscreen),
+            Cmd::Privacy if self.locked => self.say("This window was opened privately and stays private"),
             Cmd::Privacy => {
                 // Turning on is one click. Turning off takes two, too far apart to be a double-click.
                 let armed = self.privacy_armed.map(|t| t.elapsed().as_millis());
@@ -1409,6 +1685,7 @@ impl App {
                 self.settings = !self.settings;
                 self.about = false;
                 self.settings_scroll = 0.0;
+                self.places = resume::count();
                 self.check_defaults();
             }
             Cmd::About => {
@@ -1462,11 +1739,18 @@ impl App {
                     p.toggle();
                 }
             }
-            Cmd::Back10 | Cmd::Fwd10 => {
+            Cmd::Back | Cmd::Fwd => {
                 if let Some(v) = &mut self.video {
-                    let d = if c == Cmd::Back10 { -10.0 } else { 10.0 };
-                    v.seek(v.position() + d);
+                    let by = if c == Cmd::Back { -(self.step as i32) } else { self.step as i32 };
+                    v.seek(v.position() + by as f64);
+                    // Presses in quick succession add up: three of 5 s read as 15 s.
+                    let before = self.jump.filter(|j| j.0.signum() == by.signum() && j.1.elapsed() < JUMP_SHOWN).map_or(0, |j| j.0);
+                    self.jump = Some((before + by, Instant::now(), v.id()));
                 }
+            }
+            Cmd::JumpBy(n) => {
+                self.step = jump_length(n);
+                defaults::set_u32("Jump", self.step);
             }
             Cmd::FrameBack | Cmd::FrameFwd => {
                 if let Some(v) = &mut self.video {
@@ -1529,8 +1813,118 @@ impl App {
             Cmd::Unregister => return Some(Modal::Unregister),
             Cmd::Welcome => self.close_welcome(),
             Cmd::Previews => return Some(Modal::Previews),
+            Cmd::Tab(t) => (self.tab, self.settings_scroll) = (t, 0.0),
+            Cmd::ResumeSet(on) => {
+                resume::set_enabled(on);
+                self.places = resume::count();
+                if !on {
+                    (self.print, self.resumed) = (None, None);
+                    self.say("Remembered places erased");
+                }
+            }
+            Cmd::MenuSet(field, value) => {
+                let mut want = defaults::menu();
+                match field {
+                    0 => want.open = value != 0,
+                    1 => want.private = value != 0,
+                    _ => want.on = u32::from(value),
+                }
+                defaults::set_menu(want);
+                self.say(if want.open || want.private { "Right-click menu updated" } else { "Removed from the right-click menu" });
+            }
+            Cmd::ForgetPlaces => {
+                resume::forget_all();
+                (self.places, self.print) = (0, None);
+                self.say("Remembered places erased");
+            }
+            Cmd::StartOver => {
+                self.resumed = None;
+                if let Some(v) = &mut self.video {
+                    v.seek(0.0);
+                }
+            }
+            Cmd::SubOpen => return Some(Modal::SubOpen),
+            Cmd::SubToggle if self.tracks.is_empty() => self.say("No subtitles: drop a file here, or use CC"),
+            Cmd::SubToggle => {
+                let on = self.track.is_none();
+                self.show_captions(on);
+                self.say(if on { "Subtitles on" } else { "Subtitles off" });
+            }
+            Cmd::SubTrack(i) => {
+                self.track = Some(i as usize).filter(|i| *i < self.tracks.len());
+                self.style.set(captions::ON, self.track.is_some() as u8);
+                self.auto_track = false;
+            }
+            Cmd::SubShift(tenths) => {
+                // The menu stays open for the next step.
+                self.fly = open;
+                self.delay = if tenths == 0 { 0.0 } else { ((self.delay * 10.0).round() + tenths as f64) / 10.0 };
+                self.say(format!("Subtitle delay {:+.1} s", self.delay));
+            }
+            Cmd::SubSet(captions::ON, value) => self.show_captions(value != 0),
+            Cmd::SubSet(field, value) => {
+                self.style.set(field, value);
+                if field == captions::CODE {
+                    self.reread();
+                }
+            }
+            Cmd::Pick(kind) => {
+                (self.pick, self.fly) = (kind, None);
+                self.find.clear();
+                if kind == picker::FONT && self.families.is_empty() {
+                    self.families = self.gfx.families();
+                }
+                self.pick_scroll = picker::start(self, crate::draw::scale_factor(self));
+            }
+            Cmd::Choose(i) => {
+                let i = i as usize;
+                match std::mem::take(&mut self.pick) {
+                    picker::FONT => {
+                        if let Some(family) = self.families.get(i).cloned() {
+                            self.style.set_font(&family, "");
+                        }
+                    }
+                    picker::TRACK => {
+                        self.track = Some(i).filter(|i| *i < self.tracks.len());
+                        self.style.set(captions::ON, self.track.is_some() as u8);
+                        self.auto_track = false;
+                    }
+                    picker::CODE => {
+                        self.style.set(captions::CODE, i as u8);
+                        self.reread();
+                    }
+                    _ => {}
+                }
+            }
+            Cmd::FontFile => return Some(Modal::FontOpen),
+            Cmd::Fill => self.fill_screen(),
+            Cmd::Tuck => {
+                // Out of sight and silent, to come back to where it was.
+                if let Some(v) = &mut self.video {
+                    if v.playing() {
+                        v.toggle();
+                    }
+                } else if let Some(p) = self.motion_mut() {
+                    if p.playing() {
+                        p.toggle();
+                    }
+                }
+                return Some(Modal::Minimize);
+            }
+            Cmd::SubReset => {
+                self.style.reset();
+                self.delay = 0.0;
+                self.reread();
+                self.say("Subtitle look is back to default");
+            }
+            Cmd::SubSettings => {
+                (self.settings, self.about, self.tab, self.settings_scroll) = (true, false, 2, 0.0);
+                self.check_defaults();
+            }
             Cmd::Escape => {
-                if self.resize_escape() {
+                if self.pick != 0 {
+                    self.pick = 0;
+                } else if self.resize_escape() {
                 } else if self.rename.take().is_some() {
                 } else if self.settings {
                     self.settings = false;

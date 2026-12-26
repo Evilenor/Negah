@@ -229,6 +229,107 @@ unsafe fn give_back_menu() {
     }
 }
 
+/// The right-click entries wanted. Everything, unless changed in Settings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Menu {
+    pub open: bool,
+    pub private: bool,
+    /// 0 photos and videos, 1 photos only, 2 videos only.
+    pub on: u32,
+}
+
+pub unsafe fn menu() -> Menu {
+    Menu { open: get_u32("MenuOpen", 1) != 0, private: get_u32("MenuPrivate", 1) != 0, on: get_u32("MenuFor", 0).min(2) }
+}
+
+/// The file types the entries are offered on.
+fn offered(on: u32) -> impl Iterator<Item = &'static &'static str> {
+    let images = if on == 2 { &[][..] } else { crate::decode::IMAGE };
+    let videos = if on == 1 { &[][..] } else { crate::decode::VIDEO };
+    images.iter().chain(videos)
+}
+
+/// Extensions that source code also uses (TypeScript): the entries wait for a video's size.
+const SHARED_WITH_CODE: [&str; 2] = ["ts", "mts"];
+
+/// "Open with Negah" and "Open privately with Negah", for this user only.
+unsafe fn write_entries(exe: &str) {
+    let want = menu();
+    for entry in crate::menu::ENTRIES.iter().filter(|e| if e.private { want.private } else { want.open }) {
+        let id = entry.id();
+        set_sz(&format!("Classes\\CLSID\\{id}"), "", entry.label);
+        set_sz(&format!("Classes\\CLSID\\{id}\\LocalServer32"), "", &format!("\"{exe}\" {}", entry.flag));
+        for e in offered(want.on) {
+            let key = format!("Classes\\SystemFileAssociations\\.{e}\\shell\\{}", entry.name);
+            set_sz(&key, "MUIVerb", entry.label);
+            set_sz(&key, "Icon", &format!("\"{exe}\",0"));
+            // Any number of files, all handed to one window.
+            set_sz(&key, "MultiSelectModel", "Player");
+            set_sz(&key, "Position", "Top");
+            if SHARED_WITH_CODE.contains(e) {
+                set_sz(&key, "AppliesTo", "System.Size:>=1048576");
+            }
+            set_sz(&format!("{key}\\command"), "DelegateExecute", &id);
+        }
+    }
+    set_sz("Negah", "MenuStamp", &stamp(exe));
+}
+
+fn stamp(exe: &str) -> String {
+    format!("{}|{exe}", env!("CARGO_PKG_VERSION"))
+}
+
+unsafe fn remove_entries() {
+    for entry in &crate::menu::ENTRIES {
+        delete_tree(&format!("Classes\\CLSID\\{}", entry.id()));
+        for e in crate::decode::IMAGE.iter().chain(crate::decode::VIDEO) {
+            delete_tree(&format!("Classes\\SystemFileAssociations\\.{e}\\shell\\{}", entry.name));
+        }
+    }
+    let _ = SHDeleteValueW(HKEY_CURRENT_USER, w!("Software\\Negah"), w!("MenuStamp"));
+}
+
+/// The choices in Settings: the entries are rewritten to match them.
+pub unsafe fn set_menu(want: Menu) {
+    set_u32("MenuOpen", u32::from(want.open));
+    set_u32("MenuPrivate", u32::from(want.private));
+    set_u32("MenuFor", want.on);
+    remove_entries();
+    if let Some(exe) = std::env::current_exe().ok().filter(|_| want.open || want.private) {
+        write_entries(&exe.display().to_string());
+    }
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+}
+
+/// Adds the entries on a normal start, or brings them up to date. The registered copy owns
+/// them, so a second copy run from somewhere else does not take them over.
+pub unsafe fn keep_entries() {
+    let want = menu();
+    if !want.open && !want.private {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = exe.display().to_string();
+    // Run from inside a zip or a temporary folder: it will not be there tomorrow.
+    let temp = std::env::temp_dir().display().to_string().to_lowercase();
+    if exe.to_lowercase().starts_with(&temp) {
+        return;
+    }
+    let written = get_sz("Negah", "MenuStamp");
+    if written.as_deref() == Some(stamp(&exe).as_str()) {
+        return;
+    }
+    let owner = get_sz("Negah", "RegisteredExe")
+        .filter(|r| Path::new(r).is_file())
+        .or_else(|| written.and_then(|w| w.split_once('|').map(|s| s.1.to_owned())).filter(|w| Path::new(w).is_file()));
+    if owner.is_some_and(|o| !o.eq_ignore_ascii_case(&exe)) {
+        return;
+    }
+    remove_entries();
+    write_entries(&exe);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+}
+
 unsafe fn set_sz(key: &str, name: &str, data: &str) {
     set_in(HKEY_CURRENT_USER, &format!("Software\\{key}"), name, data);
 }
@@ -273,6 +374,15 @@ pub unsafe fn was_asked() -> bool {
 
 pub unsafe fn mark_asked() {
     set_sz("Negah", "Asked", "1");
+}
+
+/// A saved piece of text of ours, such as the chosen subtitle font.
+pub unsafe fn get_text(name: &str) -> Option<String> {
+    get_sz("Negah", name)
+}
+
+pub unsafe fn set_text(name: &str, value: &str) {
+    set_sz("Negah", name, value);
 }
 
 pub unsafe fn get_u32(name: &str, default: u32) -> u32 {
@@ -355,6 +465,7 @@ pub unsafe fn register() {
     }
 
     take_over_menu(&exe);
+    write_entries(&exe);
     set_sz("Negah", "RegisteredExe", &exe);
     // Previews need administrator rights, so they are added only when asked for.
     // Ones already there are kept up to date.
@@ -375,6 +486,7 @@ pub unsafe fn register() {
 pub unsafe fn unregister() {
     crate::guard::forget();
     give_back_menu();
+    remove_entries();
     if previews_installed() {
         elevated("--remove-previews");
     }
@@ -397,4 +509,15 @@ pub unsafe fn unregister() {
 pub unsafe fn status() -> (usize, usize) {
     let all = crate::decode::IMAGE.iter().chain(crate::decode::VIDEO);
     (all.clone().filter(|e| crate::shell::is_default(e)).count(), all.count())
+}
+
+#[cfg(test)]
+mod menu_tests {
+    #[test]
+    fn the_menu_can_be_kept_to_photos_or_videos() {
+        let has = |on, e: &str| super::offered(on).any(|x| *x == e);
+        assert!(has(0, "jpg") && has(0, "mp4"));
+        assert!(has(1, "jpg") && !has(1, "mp4"));
+        assert!(!has(2, "jpg") && has(2, "mp4"));
+    }
 }

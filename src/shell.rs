@@ -42,6 +42,35 @@ pub unsafe fn open_file_dialog(hwnd: HWND, current: Option<&Path>) -> Option<Pat
     picked
 }
 
+/// A subtitle file for the video on screen. Like every pick here, forgotten at once.
+pub unsafe fn open_subtitle_dialog(hwnd: HWND, current: Option<&Path>) -> Option<PathBuf> {
+    pick_file(hwnd, current.and_then(Path::parent), ("Subtitles", crate::captions::EXTS.to_vec()))
+}
+
+/// A font file of the person's own, for subtitles.
+pub unsafe fn open_font_dialog(hwnd: HWND) -> Option<PathBuf> {
+    pick_file(hwnd, None, ("Fonts", vec!["ttf", "otf", "ttc", "otc"]))
+}
+
+unsafe fn pick_file(hwnd: HWND, folder: Option<&Path>, kind: (&str, Vec<&str>)) -> Option<PathBuf> {
+    let folder = folder.map(wide);
+    let filter = filter_string(&[kind]);
+    let mut buf = vec![0u16; 32768];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrInitialDir: folder.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr())),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_DONTADDTORECENT | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    let picked = GetOpenFileNameW(&mut ofn).as_bool().then(|| from_wide(&buf));
+    mru::forget_folder();
+    picked
+}
+
 unsafe fn ask_open(hwnd: HWND, folder: Option<&Path>, prefill: &str) -> Option<PathBuf> {
     let folder = folder.map(wide);
     let filter = filter_string(&[

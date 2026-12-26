@@ -1,12 +1,13 @@
 //! Immediate-mode Fluent UI. Every control registers its hit box as it is drawn,
 //! so what you see and what you click can never drift apart. All sizes are physical pixels.
-use crate::{app::*, chrome::*, decode, editor, gfx::*, theme::*, update::{self, Check}};
+use std::time::Instant;
+use crate::{app::*, captions, chrome::*, decode, editor, gfx::*, theme::*, update::{self, Check}};
 use windows::{
     Foundation::Numerics::Matrix3x2,
     Win32::{
         Foundation::RECT,
         Graphics::Direct2D::*,
-        UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::GetClientRect},
+        UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::{GetClientRect, SetTimer}},
     },
 };
 
@@ -136,11 +137,12 @@ pub unsafe fn render(a: &mut App, capture: Option<&std::path::Path>) -> bool {
     if a.full && (!a.clip || a.reel()) && a.editor.is_none() && !a.files.is_empty() {
         full_bar(a, k, w, h);
     }
+    jumped(a, k);
     if a.welcome {
         crate::welcome::draw(a, k, w, h);
     }
     if a.settings {
-        settings(a, k, w, h);
+        crate::settings::draw(a, k, w, h);
     }
     if a.about {
         about(a, k, w, h);
@@ -151,9 +153,12 @@ pub unsafe fn render(a: &mut App, capture: Option<&std::path::Path>) -> bool {
     if a.resize.is_some() {
         crate::resize::draw(a, k, w, h);
     }
+    crate::picker::draw(a, k, w, h);
     flyout(a, k, w, h);
     toast(a, k);
+    tools(a, k, w);
     tooltip(a, k, w, h);
+    corner(a, k, w);
 
     if a.gfx.dc.EndDraw(None, None).is_err() {
         return false;
@@ -169,6 +174,197 @@ pub unsafe fn render(a: &mut App, capture: Option<&std::path::Path>) -> bool {
         crate::picture_shown();
     }
     a.gfx.present()
+}
+
+/// Something that eases in and out of view; `shown` runs from 0 to 1.
+#[derive(Default)]
+pub struct Reveal {
+    pub shown: f32,
+    at: Option<Instant>,
+}
+
+impl Reveal {
+    /// Moves towards `target`, a whole run taking `seconds`. True while still on the way.
+    pub fn toward(&mut self, target: f32, seconds: f32) -> bool {
+        let now = Instant::now();
+        let step = match self.at {
+            _ if seconds <= 0.0 => 1.0,
+            Some(then) => (now - then).as_secs_f32() / seconds,
+            None => 0.0,
+        };
+        self.shown = if self.shown < target { (self.shown + step).min(target) } else { (self.shown - step).max(target) };
+        let moving = self.shown != target;
+        self.at = moving.then_some(now);
+        moving
+    }
+}
+
+/// Full screen hides a close button in its top right corner. It takes a press at any
+/// moment and shows itself as the pointer arrives.
+unsafe fn corner(a: &mut App, k: f32, w: f32) {
+    if !a.full {
+        a.corner = Reveal::default();
+        return;
+    }
+    let zone = rect(w - 64.0 * k, 0.0, 64.0 * k, 64.0 * k);
+    let pointed = hot(a, &zone) && a.drag == Drag::None && a.last_move.elapsed().as_secs_f32() < 2.5;
+    if a.corner.toward(if pointed { 1.0 } else { 0.0 }, if a.lively { 0.13 } else { 0.0 }) {
+        SetTimer(a.hwnd, TIMER_CORNER, 10, None);
+    }
+    let t = a.corner.shown;
+    if t > 0.0 {
+        // It overshoots a little on the way in.
+        let e = 1.0 + 2.2 * (t - 1.0).powi(3) + 1.2 * (t - 1.0).powi(2);
+        let radius = 60.0 * k * e;
+        a.gfx.halo(w, 0.0, radius * 1.7, alpha(BLACK, 0.55 * t));
+        a.gfx.circle(w, 0.0, radius, alpha(rgb(0xE5283C), 0.96 * t));
+        let out = (1.0 - e) * 22.0 * k;
+        a.gfx.icon(0xE8BB, rect(w - 38.0 * k + out, 5.0 * k - out, 32.0 * k, 32.0 * k), 16.0 * k, alpha(WHITE, t));
+    } else {
+        point_out_corner(a, k, w);
+    }
+    hit(a, zone, Cmd::Vanish, "");
+}
+
+/// Full screen keeps what a viewer reaches for behind its top left corner: a tab of tools that
+/// drops in as the pointer arrives. What the bar below already offers is not repeated here.
+unsafe fn tools(a: &mut App, k: f32, w: f32) {
+    let busy = a.settings || a.about || a.welcome || a.pick != 0 || a.fly.is_some()
+        || a.rename.is_some() || a.resize.is_some() || a.editor.is_some();
+    if !a.full || busy || a.files.is_empty() {
+        a.tools = Reveal::default();
+        return;
+    }
+    let video = a.clip && !a.reel();
+    let mut list: Vec<(u16, Cmd, &'static str)> = vec![(0xE713, Cmd::Settings, "Settings")];
+    if video {
+        list.push((0xE8D2, Cmd::SubSettings, "Subtitle look"));
+    }
+    list.push((0xE8E5, Cmd::Open, "Open a file (Ctrl+O)"));
+    list.push((0xE799, Cmd::Fill, "Fill the screen (Z)"));
+    if !video {
+        list.push((0xE7AD, Cmd::Rotate, "Rotate (R)"));
+        list.push((0xE786, Cmd::Slideshow, "Slideshow (F5)"));
+    }
+    list.push((0xE921, Cmd::Tuck, "Pause and minimize (B)"));
+    let n = list.len() as f32;
+    // Never as far as the close button in the other corner.
+    let b = (44.0 * k).min((w - 96.0 * k) / n).round();
+    let (pw, ph) = (b * n + 20.0 * k, b + 18.0 * k);
+    let zone = rect(0.0, 0.0, 64.0 * k, 64.0 * k);
+    let near = rect(0.0, 0.0, pw + 16.0 * k, ph + 16.0 * k);
+    let idle = a.last_move.elapsed().as_secs_f32();
+    let pointed = a.drag == Drag::None && (idle < 2.5 && hot(a, &zone) || idle < 6.0 && a.tools.shown > 0.0 && hot(a, &near));
+    if a.tools.toward(if pointed { 1.0 } else { 0.0 }, if a.lively { 0.16 } else { 0.0 }) {
+        SetTimer(a.hwnd, crate::app::TIMER_TOOLS, 10, None);
+    }
+    let t = a.tools.shown;
+    if t <= 0.0 {
+        return;
+    }
+    // It drops a little past its place and settles, like the button in the other corner.
+    let e = 1.0 + 2.2 * (t - 1.0).powi(3) + 1.2 * (t - 1.0).powi(2);
+    let off = ((e - 1.0) * ph).round();
+    let bright = if a.theme.dark { a.theme.accent } else { WHITE };
+    a.gfx.halo(0.0, 0.0, pw * 0.9, alpha(BLACK, 0.45 * t));
+    // Larger than what shows, so only the corner inside the screen is round.
+    let tab = rect(-32.0 * k, off - 32.0 * k, pw + 32.0 * k, ph + 32.0 * k);
+    a.gfx.round(tab, 18.0 * k, alpha(rgb(0x121317), 0.94 * t));
+    a.gfx.border(tab, 18.0 * k, alpha(WHITE, 0.14 * t), 1.0);
+    a.gfx.round(rect(16.0 * k, off + ph - 6.0 * k, pw - 34.0 * k, 2.5 * k), 1.25 * k, alpha(bright, 0.9 * t));
+    hit(a, rect(0.0, 0.0, pw, (ph + off).max(0.0)), Cmd::Block, "");
+    for (i, (glyph, cmd, tip)) in list.into_iter().enumerate() {
+        let r = rect(10.0 * k + i as f32 * b, off + 6.0 * k, b, b);
+        let over = hot(a, &r);
+        if over {
+            a.gfx.round(r, 10.0 * k, alpha(WHITE, 0.14 * t));
+        }
+        let ink = if cmd == Cmd::Fill && a.zoom.is_some() { bright } else { WHITE };
+        a.gfx.icon(glyph, r, if over { 19.0 } else { 17.0 } * k, alpha(ink, t));
+        let top = r.top.max(0.0);
+        hit(a, rect(r.left, top, b, (r.bottom - top).max(0.0)), cmd, tip);
+    }
+}
+
+/// The first few times, full screen says where its hidden button is. Using it once ends that.
+unsafe fn point_out_corner(a: &mut App, k: f32, w: f32) {
+    const SHOWN: f32 = 6.0;
+    if a.files.is_empty() || a.editor.is_some() || a.settings || a.about || a.pick != 0 {
+        return;
+    }
+    let since = *a.corner_hint.get_or_insert_with(|| {
+        let seen = crate::defaults::get_u32("CornerHint", 0);
+        if seen < 3 {
+            crate::defaults::set_u32("CornerHint", seen + 1);
+            Instant::now()
+        } else {
+            Instant::now().checked_sub(std::time::Duration::from_secs(60)).unwrap_or_else(Instant::now)
+        }
+    });
+    let gone = since.elapsed().as_secs_f32();
+    if gone >= SHOWN {
+        return;
+    }
+    let (come, go) = (0.25, 0.6);
+    let t = if a.lively { (gone / come).min((SHOWN - gone) / go).clamp(0.0, 1.0) } else { 1.0 };
+    a.gfx.circle(w, 0.0, 40.0 * k, alpha(rgb(0xE5283C), 0.6 * t));
+    a.gfx.icon(0xE8BB, rect(w - 28.0 * k, 4.0 * k, 24.0 * k, 24.0 * k), 12.0 * k, alpha(WHITE, t));
+    let text = "Need to hide this fast? Click this corner.";
+    let tw = a.gfx.measure(text, 13.0 * k, false) + 28.0 * k;
+    let r = rect((w - 52.0 * k - tw).max(4.0 * k).round(), (10.0 * k).round(), tw, 32.0 * k);
+    a.gfx.round(r, 6.0 * k, alpha(BLACK, 0.82 * t));
+    a.gfx.text(text, r, 13.0 * k, alpha(WHITE, t), Align::Center);
+    // The other corner has the tools.
+    let other = "More tools: point at this corner";
+    let ow = a.gfx.measure(other, 13.0 * k, false) + 28.0 * k;
+    if a.tools.shown == 0.0 && ow + tw + 130.0 * k < w {
+        let l = rect((10.0 * k).round(), (10.0 * k).round(), ow, 32.0 * k);
+        a.gfx.round(l, 6.0 * k, alpha(BLACK, 0.82 * t));
+        a.gfx.text(other, l, 13.0 * k, alpha(WHITE, t), Align::Center);
+    }
+    // Asks for the frame it next changes in: fading, or the start of the fade.
+    let wait = if a.lively && (gone < come || gone > SHOWN - go) { 16.0 } else { (SHOWN - go - gone).max(0.02) * 1000.0 };
+    SetTimer(a.hwnd, TIMER_CORNER, wait as u32, None);
+}
+
+/// A video picked up where it was left says so, and offers the beginning.
+unsafe fn resumed(a: &mut App, k: f32) {
+    let Some((at, since)) = a.resumed else { return };
+    if since.elapsed() >= RESUMED_SHOWN {
+        return;
+    }
+    let c = a.canvas;
+    let label = format!("Resumed at {}", time_text(at));
+    let lw = a.gfx.measure(&label, 13.0 * k, false);
+    let bw = 92.0 * k;
+    // Full screen keeps its top corners for what hides there.
+    let down = if a.full { 76.0 } else { 16.0 };
+    let r = rect((c.left + 16.0 * k).round(), (c.top + down * k).round(), (lw + bw + 34.0 * k).round(), 40.0 * k);
+    a.gfx.round(r, 8.0 * k, alpha(BLACK, 0.78));
+    hit(a, r, Cmd::Block, "");
+    a.gfx.text(&label, rect(r.left + 14.0 * k, r.top, lw + 4.0 * k, 40.0 * k), 13.0 * k, WHITE, Align::Left);
+    let b = rect(r.right - bw - 6.0 * k, r.top + 6.0 * k, bw, 28.0 * k);
+    a.gfx.round(b, 4.0 * k, alpha(WHITE, if hot(a, &b) { 0.26 } else { 0.14 }));
+    a.gfx.bold("Start over", b, 13.0 * k, WHITE, Align::Center);
+    hit(a, b, Cmd::StartOver, "");
+}
+
+/// What a jump through a video just did, written on the side it went to.
+unsafe fn jumped(a: &mut App, k: f32) {
+    let Some((by, at, player)) = a.jump else { return };
+    let Some(v) = &a.video else { return };
+    if v.id() != player || at.elapsed() >= crate::app::JUMP_SHOWN {
+        return;
+    }
+    let place = format!("{} / {}", time_text(v.position()), time_text(v.duration()));
+    let c = a.canvas;
+    let (w, h) = ((140.0 * k).min(width(&c) / 2.0), 64.0 * k);
+    let middle = c.left + width(&c) * if by < 0 { 0.25 } else { 0.75 };
+    let r = rect((middle - w / 2.0).round(), ((c.top + c.bottom - h) / 2.0).round(), w, h);
+    a.gfx.round(r, 8.0 * k, alpha(BLACK, 0.7));
+    let amount = format!("{}{} s", if by < 0 { '−' } else { '+' }, by.abs());
+    a.gfx.bold(&amount, rect(r.left, r.top + 7.0 * k, w, 28.0 * k), 20.0 * k, WHITE, Align::Center);
+    a.gfx.text(&place, rect(r.left, r.top + 36.0 * k, w, 20.0 * k), 12.0 * k, alpha(WHITE, 0.8), Align::Center);
 }
 
 /// Full screen has no bars, so zoom and navigation float in while the mouse moves.
@@ -458,11 +654,19 @@ unsafe fn video(a: &mut App, k: f32) {
     }
     let (pos, dur, playing) = (v.position(), v.duration(), v.playing());
     let cw = width(&c);
-    if cw < 480.0 * k {
-        a.overflow.extend([Cmd::Speed, Cmd::Loop]);
+    if cw < 500.0 * k {
+        a.overflow.extend([Cmd::Menu(Fly::Subs), Cmd::Speed, Cmd::Loop]);
     }
     hit(a, c, Cmd::PlayPause, "");
-    if playing && a.last_move.elapsed().as_secs_f32() > 2.5 && a.drag == Drag::None {
+    // An open menu keeps the controls it hangs from.
+    let controls = !(playing && a.last_move.elapsed().as_secs_f32() > 2.5 && a.drag == Drag::None && a.fly.is_none());
+    if vw > 0 && vh > 0 {
+        let r = a.image_rect;
+        let (x0, y0) = (r.left.max(c.left), r.top.max(c.top));
+        captions::overlay(a, k, rect(x0, y0, r.right.min(c.right) - x0, r.bottom.min(c.bottom) - y0), c, controls);
+    }
+    resumed(a, k);
+    if !controls {
         return;
     }
     let h = 96.0 * k;
@@ -482,12 +686,13 @@ unsafe fn video(a: &mut App, k: f32) {
     let play = if playing { 0xE769 } else { 0xE768 };
     button(a, k, rect(cx - b / 2.0, y, b, b), play, Cmd::PlayPause, "Play or pause (Space)", false, WHITE);
     let skips = if cw >= 300.0 * k { 2 } else { 0 };
-    for (dx, label, cmd, tip) in [(-1.5_f32, "−10", Cmd::Back10, "Back 10 seconds (J)"), (0.5, "+10", Cmd::Fwd10, "Forward 10 seconds (L)")].into_iter().take(skips) {
+    let (back, ahead) = if a.full { ("Jump back (Left arrow or J)", "Jump forward (Right arrow or L)") } else { ("Jump back (J)", "Jump forward (L)") };
+    for (dx, label, cmd, tip) in [(-1.5_f32, format!("−{}", a.step), Cmd::Back, back), (0.5, format!("+{}", a.step), Cmd::Fwd, ahead)].into_iter().take(skips) {
         let r = rect(cx + dx * b, y, b, b);
         if hot(a, &r) {
             a.gfx.round(r, 4.0 * k, alpha(WHITE, 0.12));
         }
-        a.gfx.bold(label, r, 13.0 * k, WHITE, Align::Center);
+        a.gfx.bold(&label, r, 13.0 * k, WHITE, Align::Center);
         hit(a, r, cmd, tip);
     }
     let narrow = width(&c) < 640.0 * k;
@@ -507,7 +712,7 @@ unsafe fn video(a: &mut App, k: f32) {
         button(a, k, rect(x, y, b, b), 0xE73F, Cmd::Full, "Exit full screen (Esc)", false, WHITE);
         x -= b;
     }
-    if cw < 480.0 * k {
+    if cw < 500.0 * k {
         return;
     }
     button(a, k, rect(x, y, b, b), 0xE8EE, Cmd::Loop, "Repeat (R with Ctrl)", a.looping, WHITE);
@@ -518,8 +723,10 @@ unsafe fn video(a: &mut App, k: f32) {
     }
     a.gfx.text(&format!("{}×", a.rate), r, 13.0 * k, WHITE, Align::Center);
     hit(a, r, Cmd::Speed, "Playback speed");
+    x -= b;
+    button(a, k, rect(x, y, b, b), 0xE7F0, Cmd::Menu(Fly::Subs), "Subtitles (C)", a.track.is_some(), WHITE);
     // Zoom is offered where it fits without crowding the play controls.
-    if a.full && cw >= 760.0 * k {
+    if a.full && cw >= 840.0 * k {
         x -= b;
         button(a, k, rect(x, y, b, b), 0xE8A3, Cmd::ZoomIn, "Zoom in (+)", false, WHITE);
         x -= 52.0 * k;
@@ -629,109 +836,6 @@ unsafe fn banner(a: &mut App, k: f32) {
     a.gfx.text("Open your photos and videos with Negah?", rect(r.left + 16.0 * k, r.top, if narrow { w - 32.0 * k } else { w - 270.0 * k }, if narrow { 48.0 * k } else { height(&r) }), 14.0 * k, a.theme.text, Align::Left);
     pill(a, k, rect(r.right - 244.0 * k, by, 130.0 * k, 32.0 * k), "Set as default", Cmd::SetDefault, true);
     pill(a, k, rect(r.right - 106.0 * k, by, 94.0 * k, 32.0 * k), "Not now", Cmd::DismissBanner, false);
-}
-
-unsafe fn settings(a: &mut App, k: f32, w: f32, h: f32) {
-    let all = rect(0.0, (TITLE_H * k).round(), w, h);
-    a.gfx.fill(all, alpha(BLACK, 0.45));
-    hit(a, all, Cmd::Settings, "");
-    let (mw, mh) = ((560.0 * k).min(w - 24.0 * k), (652.0 * k).min(h - 64.0 * k));
-    let r = rect(((w - mw) / 2.0).round(), ((h - mh) / 2.0 + 16.0 * k).round(), mw, mh);
-    a.gfx.round(r, 8.0 * k, a.theme.bar);
-    a.gfx.border(r, 8.0 * k, a.theme.stroke, 1.0);
-    hit(a, r, Cmd::Block, "");
-    let x = r.left + 24.0 * k;
-    let iw = mw - 48.0 * k;
-    a.gfx.bold("Settings", rect(x, r.top + 14.0 * k, iw, 32.0 * k), 20.0 * k, a.theme.text, Align::Left);
-    button(a, k, rect(r.right - 48.0 * k, r.top + 14.0 * k, 32.0 * k, 32.0 * k), 0xE8BB, Cmd::Settings, "Close", false, a.theme.text);
-
-    let view = rect(r.left + 1.0, r.top + 52.0 * k, mw - 2.0, (mh - 90.0 * k).max(1.0));
-    let content = 558.0 * k;
-    let behind = std::mem::replace(&mut a.panel_scroll, a.settings_scroll);
-    let mark = crate::chrome::begin_scroll(a, view, content);
-    let mut y = r.top + 56.0 * k - mark.0;
-    let pw = ((iw - 24.0 * k) / 4.0).min(104.0 * k);
-    let cell = |i: usize, y: f32| rect(x + i as f32 * (pw + 8.0 * k), y, pw, 30.0 * k);
-    a.gfx.bold("Maximum privacy", rect(x, y, iw, 24.0 * k), 14.0 * k, a.theme.text, Align::Left);
-    y += 24.0 * k;
-    let lines = if a.private {
-        ["On: printing, sharing, copying and other apps are locked.", "No screen capture. Saved copies lose location and camera data."]
-    } else {
-        ["One switch against sharing or printing by mistake.", "Also blocks screen capture and cleans saved copies."]
-    };
-    for line in lines {
-        a.gfx.text(line, rect(x, y, iw, 18.0 * k), 12.0 * k, a.theme.text2, Align::Left);
-        y += 18.0 * k;
-    }
-    y += 6.0 * k;
-    let armed = a.privacy_armed.is_some_and(|t| t.elapsed().as_secs() < 3);
-    let label = if !a.private { "Turn on" } else if armed { "Click again to turn off" } else { "Turn off" };
-    pill(a, k, rect(x, y, if armed { 200.0 * k } else { 150.0 * k }, 30.0 * k), label, Cmd::Privacy, !a.private);
-    y += 48.0 * k;
-    a.gfx.bold("Appearance", rect(x, y, iw, 24.0 * k), 14.0 * k, a.theme.text, Align::Left);
-    y += 28.0 * k;
-    for (i, label) in STYLES.into_iter().enumerate() {
-        let on = crate::defaults::get_u32("Style", crate::theme::DEFAULT_STYLE) == i as u32;
-        pill(a, k, cell(i, y), label, Cmd::Style(i as u32), on);
-    }
-    y += 38.0 * k;
-    for (i, label) in ["System", "Light", "Dark"].into_iter().enumerate() {
-        pill(a, k, cell(i, y), label, Cmd::Theme(i as u32), a.theme_mode == i as u32);
-    }
-    y += 38.0 * k;
-    for (i, label) in CORNERS.into_iter().enumerate() {
-        let on = crate::defaults::get_u32("Corners", 0) == i as u32;
-        pill(a, k, cell(i, y), label, Cmd::Corners(i as u32), on);
-    }
-    y += 40.0 * k;
-    a.gfx.text("Accent", rect(x, y, 60.0 * k, 28.0 * k), 12.0 * k, a.theme.text2, Align::Left);
-    for (i, hex) in ACCENTS.into_iter().enumerate() {
-        let cx = x + 72.0 * k + i as f32 * 34.0 * k;
-        let spot = rect(cx - 13.0 * k, y + 1.0 * k, 26.0 * k, 26.0 * k);
-        let fill = if i == 0 { a.theme.surface } else { rgb(hex) };
-        a.gfx.circle(cx, y + 14.0 * k, 9.0 * k, fill);
-        if i == 0 {
-            a.gfx.text("A", spot, 11.0 * k, a.theme.text, Align::Center);
-        }
-        if crate::defaults::get_u32("Accent", 0) == i as u32 {
-            a.gfx.border(spot, 13.0 * k, a.theme.text, 1.5 * k);
-        }
-        hit(a, spot, Cmd::Accent(i as u32), "");
-    }
-    y += 42.0 * k;
-    a.gfx.bold("Default app", rect(x, y, iw, 24.0 * k), 14.0 * k, a.theme.text, Align::Left);
-    let (mine, total) = a.defaults;
-    let status = if total == 0 { "Checking file types…".to_owned() } else { format!("{mine} of {total} formats open with Negah.") };
-    a.gfx.text(&status, rect(x, y + 22.0 * k, iw, 22.0 * k), 12.0 * k, a.theme.text2, Align::Left);
-    pill(a, k, rect(x, y + 48.0 * k, 150.0 * k, 30.0 * k), "Set as default", Cmd::SetDefault, true);
-    if !a.private {
-        pill(a, k, rect(x + 158.0 * k, y + 48.0 * k, 110.0 * k, 30.0 * k), "Uninstall", Cmd::Unregister, false);
-    }
-    if a.previews_possible && !a.previews {
-        let px = x + if a.private { 158.0 * k } else { 276.0 * k };
-        pill(a, k, rect(px, y + 48.0 * k, (x + iw - px).min(170.0 * k), 30.0 * k), "Add video previews", Cmd::Previews, false);
-    }
-    y += 14.0 * k;
-
-    y += 76.0 * k;
-    a.gfx.bold("Keyboard", rect(x, y, iw, 24.0 * k), 14.0 * k, a.theme.text, Align::Left);
-    let keys = [
-        ("Left / Right", "Previous / next"), ("Mouse wheel", "Zoom"), ("0 / 1", "Fit / actual size"),
-        ("R / H / C", "Rotate / flip / crop"),
-        if a.private { ("Ctrl+S", "Save a copy") } else { ("Ctrl+C / Ctrl+S", "Copy / save a copy") },
-        if a.private { ("F2", "Rename") } else { ("Ctrl+P / F2", "Print / rename") },
-        ("Space, J, L", "Play, -10 s, +10 s"), (", and .", "Step one frame"), ("Up / Down, M", "Volume, mute"),
-        ("I / T / F5", "Info / filmstrip / slideshow"), ("F11 / Esc", "Full screen / back"), ("Del", "Move to Recycle Bin"),
-    ];
-    for (i, (key, what)) in keys.into_iter().enumerate() {
-        let col = (i % 2) as f32 * iw / 2.0;
-        let row = y + 28.0 * k + (i / 2) as f32 * 22.0 * k;
-        a.gfx.text(key, rect(x + col, row, 100.0 * k, 22.0 * k), 12.0 * k, a.theme.text, Align::Left);
-        a.gfx.text(what, rect(x + col + 104.0 * k, row, iw / 2.0 - 108.0 * k, 22.0 * k), 12.0 * k, a.theme.text2, Align::Left);
-    }
-    crate::chrome::end_scroll(a, k, view, content, mark);
-    a.settings_scroll = std::mem::replace(&mut a.panel_scroll, behind);
-    a.gfx.text("Negah works on this PC. It goes online only when you ask about updates.", rect(x, r.bottom - 32.0 * k, iw, 22.0 * k), 12.0 * k, a.theme.text3, Align::Left);
 }
 
 /// The About card: what this is, whether it is up to date, where it lives and how to

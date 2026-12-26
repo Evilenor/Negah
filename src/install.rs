@@ -28,7 +28,7 @@ pub fn apply(zip: &[u8], signature: &[u8], version: &str, exe: &Path) -> Result<
     swap(&[(exe.to_path_buf(), program), (exe.with_file_name(DLL), dll)]).map_err(|_| "Negah's folder cannot be changed.")
 }
 
-fn sha256(data: &[u8]) -> Option<[u8; 32]> {
+pub fn sha256(data: &[u8]) -> Option<[u8; 32]> {
     unsafe {
         let mut provider = BCRYPT_ALG_HANDLE::default();
         BCryptOpenAlgorithmProvider(&mut provider, BCRYPT_SHA256_ALGORITHM, PCWSTR::null(), Default::default()).ok().ok()?;

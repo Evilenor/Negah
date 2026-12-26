@@ -2,6 +2,12 @@
 //! Window, input and message loop. State lives in `app`, pixels in `draw`.
 mod anim;
 mod app;
+mod captions;
+mod embedded;
+mod picker;
+mod pictures;
+mod resume;
+mod settings;
 mod chrome;
 mod decode;
 mod defaults;
@@ -16,6 +22,7 @@ mod heal;
 mod jobs;
 mod loader;
 mod media;
+mod menu;
 mod mru;
 mod paint;
 mod privacy;
@@ -142,6 +149,7 @@ unsafe fn run_modal(h: HWND, m: Modal) {
         }
         Modal::Recycle(p) => {
             with(|a| {
+                a.keep_place();
                 a.video = None; // the players hold the file open
                 a.stop_motion();
             });
@@ -158,6 +166,17 @@ unsafe fn run_modal(h: HWND, m: Modal) {
             });
         }
         Modal::Fullscreen => fullscreen(h),
+        Modal::SubOpen => {
+            let current = with(|a| a.path().cloned()).flatten();
+            if let Some(p) = shell::open_subtitle_dialog(h, current.as_deref()) {
+                with(|a| a.add_captions(p));
+            }
+        }
+        Modal::FontOpen => {
+            if let Some(p) = shell::open_font_dialog(h) {
+                with(|a| a.use_font_file(&p));
+            }
+        }
         Modal::Minimize => {
             let _ = ShowWindow(h, SW_MINIMIZE);
         }
@@ -182,6 +201,22 @@ unsafe fn run_modal(h: HWND, m: Modal) {
             });
         }
     }
+}
+
+/// Gone at once: off the screen, then silent, then closed.
+unsafe fn vanish(h: HWND) {
+    let _ = ShowWindow(h, SW_HIDE);
+    // Used once, the corner needs no more pointing out.
+    defaults::set_u32("CornerHint", 9);
+    with(|a| {
+        if let Some(v) = &mut a.video {
+            v.set_audio(0.0, true);
+        }
+        a.keep_place();
+        a.video = None;
+        a.stop_motion();
+    });
+    let _ = DestroyWindow(h);
 }
 
 unsafe fn has_frame(h: HWND) -> bool {
@@ -266,6 +301,10 @@ unsafe fn slide(a: &mut App, x: f32) {
 }
 
 unsafe fn press(h: HWND, x: f32, y: f32) {
+    // The hidden corner button answers on the press itself: nothing waits for it.
+    if with(|a| a.full && a.hits.iter().any(|t| t.cmd == Cmd::Vanish && contains(&t.r, x, y))) == Some(true) {
+        return vanish(h);
+    }
     SetCapture(h);
     with(|a| {
         if a.grab_quality(x, y) {
@@ -437,6 +476,10 @@ unsafe fn swipe(h: HWND, delta: f32) {
 
 unsafe fn wheel(h: HWND, delta: f32, x: f32, y: f32) {
     let step = with(|a| {
+        if a.pick != 0 {
+            a.pick_scroll = (a.pick_scroll - delta * 102.0).max(0.0);
+            return None;
+        }
         if a.settings {
             a.settings_scroll = (a.settings_scroll - delta * 64.0).max(0.0);
             return None;
@@ -482,6 +525,23 @@ unsafe fn wheel(h: HWND, delta: f32, x: f32, y: f32) {
 }
 
 unsafe fn key(h: HWND, vk: VIRTUAL_KEY) {
+    // While a list is up, keys belong to it: letters search, the rest moves or leaves.
+    if with(|a| a.pick != 0).unwrap_or(false) {
+        match vk {
+            VK_ESCAPE => run_cmd(h, Cmd::Escape),
+            VK_RETURN => {
+                if let Some(i) = with(|a| picker::entries(a).first().map(|e| e.0)).flatten() {
+                    run_cmd(h, Cmd::Choose(i));
+                }
+            }
+            VK_UP => wheel(h, 1.0 / 3.0, 0.0, 0.0),
+            VK_DOWN => wheel(h, -1.0 / 3.0, 0.0, 0.0),
+            VK_PRIOR => wheel(h, 3.0, 0.0, 0.0),
+            VK_NEXT => wheel(h, -3.0, 0.0, 0.0),
+            _ => {}
+        }
+        return;
+    }
     if with(|a| a.rename.is_some() || a.resize.is_some()).unwrap_or(false) {
         let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
         return match with(|a| a.type_key(vk, ctrl)).flatten() {
@@ -494,8 +554,8 @@ unsafe fn key(h: HWND, vk: VIRTUAL_KEY) {
     }
     let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
     let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-    let Some((video, moving, paused, crop, count)) =
-        with(|a| (a.video.is_some(), a.motion().is_some(), a.motion().is_some_and(|p| !p.playing()), a.crop_mode, a.files.len()))
+    let Some((video, moving, paused, crop, count, full)) =
+        with(|a| (a.video.is_some(), a.motion().is_some(), a.motion().is_some_and(|p| !p.playing()), a.crop_mode, a.files.len(), a.full))
     else {
         return;
     };
@@ -517,6 +577,8 @@ unsafe fn key(h: HWND, vk: VIRTUAL_KEY) {
             VK_1 | VK_NUMPAD1 => Cmd::Actual,
             VK_Z => Cmd::Undo,
             VK_Y => Cmd::Redo,
+            VK_LEFT => Cmd::Prev,
+            VK_RIGHT => Cmd::Next,
             _ => return,
         }
     } else {
@@ -524,6 +586,10 @@ unsafe fn key(h: HWND, vk: VIRTUAL_KEY) {
             // A paused animation is being looked through: the arrows walk its frames.
             VK_LEFT if paused => Cmd::FrameBack,
             VK_RIGHT if paused => Cmd::FrameFwd,
+            // A video filling the screen is being watched: the arrows jump through it.
+            // PgUp and PgDn, or Ctrl with the arrows, still change files.
+            VK_LEFT if video && full => Cmd::Back,
+            VK_RIGHT if video && full => Cmd::Fwd,
             VK_LEFT | VK_PRIOR => Cmd::Prev,
             VK_RIGHT | VK_NEXT => Cmd::Next,
             VK_HOME => Cmd::Item(0),
@@ -534,13 +600,18 @@ unsafe fn key(h: HWND, vk: VIRTUAL_KEY) {
             VK_1 | VK_NUMPAD1 => Cmd::Actual,
             VK_R => Cmd::Rotate,
             VK_H => Cmd::Flip,
+            VK_C if video => Cmd::SubToggle,
+            VK_OEM_4 if video => Cmd::SubShift(-1),
+            VK_OEM_6 if video => Cmd::SubShift(1),
             VK_C => Cmd::Crop,
+            VK_Z => Cmd::Fill,
+            VK_B if full => Cmd::Tuck,
             VK_E => Cmd::Edit,
             VK_SPACE if video || moving => Cmd::PlayPause,
             VK_SPACE => Cmd::Next,
             VK_K => Cmd::PlayPause,
-            VK_J => Cmd::Back10,
-            VK_L => Cmd::Fwd10,
+            VK_J => Cmd::Back,
+            VK_L => Cmd::Fwd,
             VK_OEM_COMMA => Cmd::FrameBack,
             VK_OEM_PERIOD => Cmd::FrameFwd,
             VK_UP | VK_DOWN => {
@@ -700,7 +771,7 @@ unsafe fn handle(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TIMER => {
             let front = GetForegroundWindow() == h;
             let dirty = with(|a| {
-                let had = a.toast.is_some();
+                let had = (a.toast.is_some(), a.jump.is_some(), a.resumed.is_some());
                 a.timer(wp.0);
                 // A playing video keeps the output ready for the next one, however long it runs.
                 if front && a.video.as_ref().is_some_and(|v| v.playing()) {
@@ -710,7 +781,7 @@ unsafe fn handle(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if a.full && front && idle > 2.5 && a.drag == Drag::None {
                     SetCursor(None);
                 }
-                wp.0 != TIMER_UI || had != a.toast.is_some() || (a.full && (2.4..3.2).contains(&idle))
+                wp.0 != TIMER_UI || had != (a.toast.is_some(), a.jump.is_some(), a.resumed.is_some()) || (a.full && (2.4..3.2).contains(&idle))
             });
             if dirty.unwrap_or(false) {
                 redraw(h);
@@ -745,7 +816,7 @@ unsafe fn handle(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_RBUTTONUP => {
             if with(|a| a.path().is_some()).unwrap_or(false) {
                 with(|a| {
-                    if a.editor.is_none() && a.rename.is_none() && a.resize.is_none() && !a.settings && !a.about && !a.welcome {
+                    if a.pick == 0 && a.editor.is_none() && a.rename.is_none() && a.resize.is_none() && !a.settings && !a.about && !a.welcome {
                         a.sub = false;
                         a.fly = Some(Fly::More);
                         a.menu_scroll = 0.0;
@@ -776,7 +847,7 @@ unsafe fn handle(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             DragFinish(drop);
             if n > 0 {
                 let p = PathBuf::from(OsString::from_wide(&buf[..n]));
-                with(|a| a.open(p));
+                with(|a| if captions::is_subtitle(&p) { a.add_captions(p) } else { a.open(p) });
                 redraw(h);
             }
         }
@@ -806,7 +877,10 @@ unsafe fn handle(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_DESTROY => {
             save_window(h);
-            with(|a| a.video = None);
+            with(|a| {
+                a.keep_place();
+                a.video = None;
+            });
             PostQuitMessage(0);
         }
         _ if msg == privacy::changed_message() => {
@@ -1137,6 +1211,10 @@ unsafe fn screenshot(h: HWND, out: &Path, ui: Option<&str>, file: PathBuf) {
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+    if ui == Some("jump") {
+        let _ = SetWindowPos(h, None, -20000, 0, 1600, 900, SWP_NOZORDER | SWP_NOACTIVATE);
+        with(|a| (a.full, a.last_move) = (true, Instant::now()));
+    }
     if let Some(v @ ("small" | "small-info")) = ui {
         let _ = SetWindowPos(h, None, -20000, 0, 700, 520, SWP_NOZORDER | SWP_NOACTIVATE);
         with(|a| {
@@ -1188,6 +1266,21 @@ unsafe fn screenshot(h: HWND, out: &Path, ui: Option<&str>, file: PathBuf) {
             match mode { "full" => { let _ = a.exec(Cmd::Actual); } "full-zoom" => { let _ = a.exec(Cmd::ZoomTo(300)); } _ => {} }
             a.last_move = Instant::now();
         });
+    }
+    if let Some(v @ ("corner" | "subs" | "subs-full" | "subs-menu" | "resumed" | "hint" | "tools" | "fonts" | "tracks")) = ui {
+        if v == "corner" || v == "subs-full" || v == "hint" || v == "tools" {
+            let _ = SetWindowPos(h, None, -20000, 0, 1600, 900, SWP_NOZORDER | SWP_NOACTIVATE);
+            with(|a| a.full = true);
+        }
+        let start = Instant::now();
+        while pump(&mut msg) && start.elapsed() < Duration::from_millis(1500) {
+            with(|a| {
+                if let Some(v) = &mut a.video {
+                    v.tick();
+                }
+            });
+            std::thread::sleep(Duration::from_millis(15));
+        }
     }
     // Thumbnails are asked for by drawing the strip, and arrive a little later.
     if ui == Some("film") {
@@ -1271,6 +1364,39 @@ unsafe fn screenshot(h: HWND, out: &Path, ui: Option<&str>, file: PathBuf) {
                 }
             }
             Some("settings") => a.settings = true,
+            Some(v @ ("settings-video" | "settings-subs" | "settings-keys" | "settings-windows")) => {
+                (a.settings, a.places) = (true, 3);
+                a.tab = match v {
+                    "settings-video" => 1,
+                    "settings-subs" => 2,
+                    "settings-keys" => 3,
+                    _ => 4,
+                };
+                let _ = draw::render(a, None);
+            }
+            Some("corner") => {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(a.hwnd, &mut rc);
+                (a.lively, a.last_move, a.mouse) = (false, Instant::now(), (rc.right as f32 - 6.0, 6.0));
+            }
+            Some("subs" | "subs-full") => a.last_move = Instant::now(),
+            Some("subs-menu") => (a.fly, a.last_move) = (Some(Fly::Subs), Instant::now()),
+            Some("hint") => (a.lively, a.corner_hint, a.last_move) = (false, Some(Instant::now() - Duration::from_secs(1)), Instant::now()),
+            Some("fonts") => {
+                let _ = a.exec(Cmd::SubSettings);
+                let _ = a.exec(Cmd::Pick(picker::FONT));
+            }
+            Some("tracks") => {
+                let _ = a.exec(Cmd::Pick(picker::TRACK));
+            }
+            Some("tools") => (a.lively, a.last_move, a.mouse) = (false, Instant::now(), (32.0, 30.0)),
+            Some("resumed") => (a.resumed, a.last_move) = (Some((754.0, Instant::now())), Instant::now()),
+            // A jump just made in a full-screen video.
+            Some("jump") => {
+                if let Some(id) = a.video.as_ref().map(|v| v.id()) {
+                    a.jump = Some((-10, Instant::now(), id));
+                }
+            }
             _ => {}
         }
         let _ = draw::render(a, Some(out));
@@ -1364,11 +1490,24 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
     let edit = args.first().and_then(|a| a.to_str()) == Some("--edit");
     let asked = if edit { &args[1..] } else { args };
     // The walk test names its file last, and takes the same road as a real launch.
-    let named = match args.first().and_then(|a| a.to_str()) {
+    // "Open with Negah" in Explorer hands the whole selection over. Several files on the
+    // command line are one choice too.
+    let flag = args.first().and_then(|a| a.to_str()).unwrap_or_default();
+    let entry = menu::ENTRIES.iter().find(|e| e.flag == flag);
+    let chosen = match entry {
+        Some(entry) => menu::playlist(menu::selected(entry)),
+        None if !flag.starts_with("--") && args.len() > 1 => menu::playlist(args.iter().map(PathBuf::from)),
+        None => Vec::new(),
+    };
+    if entry.is_some() && chosen.is_empty() {
+        return Ok(());
+    }
+    let first = chosen.first().map(|p| p.clone().into_os_string());
+    let named = first.as_ref().or(match args.first().and_then(|a| a.to_str()) {
         Some("--walk") => args.get(4),
         Some(a) if a.starts_with("--") => None,
         _ => asked.first(),
-    };
+    });
     let mut early = None;
     if let Some(p) = named {
         let p = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
@@ -1384,6 +1523,10 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
     let _ = GetClientRect(h, &mut rc);
     let mut app = App::new(h, rc.right.max(1) as u32, rc.bottom.max(1) as u32, loader)?;
     app.early = early;
+    // Before the window is first shown, so it is never capturable for a moment.
+    if entry.is_some_and(|e| e.private) {
+        app.lock_private();
+    }
     let dark = BOOL::from(app.theme.dark);
     let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
     mark("device");
@@ -1448,6 +1591,10 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
             finish(i32::from(!matches!(found, update::Check::Newer(_))));
         }
 
+        if arg(0) == Some("--featuretest") && args.len() >= 3 {
+            finish(feature_test(h, Path::new(&args[1]), Path::new(&args[2])));
+        }
+
         if arg(0) == Some("--playtest") && args.len() >= 3 {
             finish(playtest(h, Path::new(&args[1]), Path::new(&args[2])));
         }
@@ -1470,7 +1617,9 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
 
     DragAcceptFiles(h, true);
     SetTimer(h, TIMER_UI, 400, None);
-    if let Some(p) = asked.first() {
+    if !chosen.is_empty() {
+        with(|a| a.open_list(chosen));
+    } else if let Some(p) = asked.first() {
         with(|a| {
             a.open(PathBuf::from(p));
             a.edit_next = edit;
@@ -1486,9 +1635,16 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
         }
     });
     let _ = ShowWindow(h, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+    // Explorer's right-click entry allows this process to come to the front.
+    if entry.is_some() {
+        let _ = SetForegroundWindow(h);
+    }
     with(|a| a.check_defaults());
 
     mark("shown");
+    // The right-click entries are there from the first start, unless switched off.
+    #[cfg(not(feature = "testhooks"))]
+    std::thread::spawn(|| defaults::keep_entries());
 
     let mut msg = MSG::default();
     loop {
@@ -1761,6 +1917,210 @@ fn layout_faults(a: &app::App, w: f32, h: f32, modal: bool) -> Vec<String> {
     faults
 }
 
+/// Subtitles found beside a video, the place it is left at, and the corner that closes.
+/// `dir` holds clip.mp4 (90 s) with clip.fa.srt and clip.en.srt, and other.jpg.
+#[cfg(feature = "testhooks")]
+unsafe fn feature_test(h: HWND, dir: &Path, report: &Path) -> i32 {
+    let own = resume::snapshot();
+    let settings = [("SubOn", 1), ("Width", 0), ("Height", 0), ("Maximized", 0)].map(|(n, d)| (n, defaults::get_u32(n, d)));
+    let _ = SetWindowPos(h, None, -20000, 0, 1280, 720, SWP_NOZORDER | SWP_NOACTIVATE);
+    show_unfocused(h);
+    let (mut msg, mut out, mut failed) = (MSG::default(), String::new(), 0);
+    macro_rules! expect {
+        ($name:expr, $ok:expr, $($seen:tt)*) => {{
+            let ok = $ok;
+            failed += i32::from(!ok);
+            out += &format!("{} {}: {}\n", if ok { "ok  " } else { "FAIL" }, $name, format!($($seen)*));
+        }};
+    }
+    macro_rules! open {
+        ($p:expr) => {{
+            with(|a| {
+                (a.files, a.index, a.muted) = (vec![$p.clone()], 0, true);
+                a.show();
+            });
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(10) && with(|a| !a.clip || a.video.as_ref().is_some_and(|v| v.started())) != Some(true) {
+                watch(h, &mut msg, 20);
+            }
+            watch(h, &mut msg, 1200);
+        }};
+    }
+    macro_rules! seek {
+        ($t:expr) => {{
+            with(|a| {
+                if let Some(v) = &mut a.video {
+                    v.seek($t);
+                }
+            });
+            watch(h, &mut msg, 900);
+        }};
+    }
+    let at = || with(|a| a.video.as_ref().map(|v| v.position())).flatten().unwrap_or(-1.0);
+    let noted = || with(|a| a.resumed.map(|r| r.0)).flatten();
+    // A real press and release on the control, found where it was drawn.
+    let click = |cmd: Cmd| {
+        let spot = with(|a| {
+            a.last_move = Instant::now();
+            draw::render(a, None);
+            a.hits.iter().rev().find(|t| t.cmd == cmd).map(|t| ((t.r.left + t.r.right) / 2.0, (t.r.top + t.r.bottom) / 2.0))
+        })
+        .flatten();
+        let Some((x, y)) = spot else { return false };
+        let p = LPARAM((((y as i32) << 16) | (x as i32 & 0xFFFF)) as isize);
+        SendMessageW(h, WM_LBUTTONDOWN, WPARAM(0), p);
+        SendMessageW(h, WM_LBUTTONUP, WPARAM(0), p);
+        true
+    };
+    let press_key = |vk: VIRTUAL_KEY| {
+        SendMessageW(h, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+    };
+
+    resume::restore((1, None));
+    let (clip, other) = (dir.join("clip.mp4"), dir.join("other.jpg"));
+    with(|a| (a.private, a.style.on) = (false, true));
+
+    open!(other);
+    with(|a| {
+        a.full = true;
+        let _ = draw::render(a, None);
+    });
+    let there = with(|a| a.hits.iter().any(|t| t.cmd == Cmd::Vanish));
+    with(|a| {
+        a.full = false;
+        let _ = draw::render(a, None);
+    });
+    let windowed = with(|a| a.hits.iter().any(|t| t.cmd == Cmd::Vanish));
+    expect!("a picture has the corner in full screen only", there == Some(true) && windowed == Some(false), "{there:?} {windowed:?}");
+
+    open!(clip);
+    let subs = with(|a| (a.tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>(), a.track)).unwrap_or_default();
+    expect!("subtitles beside the video are found, Persian first", subs.0 == ["clip.fa.srt", "clip.en.srt"] && subs.1 == Some(0), "{subs:?}");
+    press_key(VK_C);
+    let off = with(|a| a.track).flatten();
+    press_key(VK_C);
+    let on = with(|a| a.track).flatten();
+    expect!("C turns them off and on", off.is_none() && on == Some(0), "{off:?} {on:?}");
+    press_key(VK_OEM_6);
+    let delay = with(|a| a.delay).unwrap_or(-9.0);
+    expect!("] delays them", (delay - 0.1).abs() < 1e-9, "{delay}");
+
+    seek!(40.0);
+    open!(other);
+    expect!("leaving in the middle is remembered", resume::count() == 1, "{} kept", resume::count());
+    open!(clip);
+    let (now, note) = (at(), noted());
+    expect!("it goes on from there", (35.0..44.0).contains(&now) && note.is_some(), "at {now:.1}, note {note:?}");
+    let pressed = click(Cmd::StartOver);
+    watch(h, &mut msg, 900);
+    expect!("Start over goes to the beginning", pressed && at() < 4.0, "pressed {pressed}, at {:.1}", at());
+
+    seek!(40.0);
+    open!(other);
+    with(|a| a.private = true);
+    open!(clip);
+    let (now, note) = (at(), noted());
+    seek!(70.0);
+    open!(other);
+    with(|a| a.private = false);
+    open!(clip);
+    let later = at();
+    expect!("Maximum privacy neither reads nor writes", now < 5.0 && note.is_none() && (35.0..44.0).contains(&later), "private {now:.1}, after {later:.1}");
+
+    with(|a| (a.settings, a.tab) = (true, 1));
+    let pressed = click(Cmd::ResumeSet(false));
+    with(|a| a.settings = false);
+    seek!(40.0);
+    open!(other);
+    expect!("turning it off erases and keeps nothing", pressed && resume::count() == 0, "pressed {pressed}, {} kept", resume::count());
+
+    resume::set_enabled(true);
+    open!(clip);
+    seek!(86.0);
+    open!(other);
+    expect!("a finished video is not kept", resume::count() == 0, "{} kept", resume::count());
+
+    open!(clip);
+    watch(h, &mut msg, 600);
+    let drawn = |at: (f32, f32)| {
+        with(|a| {
+            (a.full, a.lively, a.mouse, a.last_move) = (true, false, at, Instant::now());
+            let _ = draw::render(a, None);
+            [Cmd::Settings, Cmd::SubSettings, Cmd::Open, Cmd::Fill, Cmd::Tuck].into_iter().filter(|c| a.hits.iter().any(|t| t.cmd == *c)).count()
+        })
+        .unwrap_or(99)
+    };
+    let (out_there, away) = (drawn((4.0, 4.0)), drawn((300.0, 300.0)));
+    expect!("the tools come out at the top left corner only", out_there == 5 && away == 0, "{out_there} then {away}");
+    let covers = with(|a| {
+        let _ = a.exec(Cmd::Fill);
+        let _ = draw::render(a, None);
+        let (c, r) = (a.canvas, a.image_rect);
+        r.left <= c.left + 1.0 && r.top <= c.top + 1.0 && r.right >= c.right - 1.0 && r.bottom >= c.bottom - 1.0
+    });
+    let back = with(|a| {
+        let _ = a.exec(Cmd::Fill);
+        let _ = draw::render(a, None);
+        a.zoom
+    })
+    .flatten();
+    expect!("Fill leaves no black, and a second press goes back", covers == Some(true) && back.is_none(), "{covers:?} {back:?}");
+    let listed = with(|a| {
+        let _ = a.exec(Cmd::SubTrack(1));
+        (a.listed_tracks(), a.usual_track(), a.track)
+    });
+    expect!("the usual subtitle stays first after another is chosen", listed == Some((vec![0, 1], Some(0), Some(1))), "{listed:?}");
+    let reset = with(|a| {
+        let kept = a.style.clone();
+        a.style.set(captions::SIZE, 3);
+        a.style.set_font("Arial", "");
+        let _ = a.exec(Cmd::SubReset);
+        let got = (a.style.size, a.style.font.clone());
+        // The person's own look is put back.
+        for (field, value) in [(captions::SIZE, kept.size), (captions::COLOUR, kept.colour), (captions::BACK, kept.back), (captions::BOLD, u32::from(kept.bold)), (captions::PLACE, kept.place), (captions::CODE, kept.code), (captions::OWN, u32::from(kept.own))] {
+            a.style.set(field, value as u8);
+        }
+        a.style.set_font(&kept.font, &kept.file);
+        got
+    });
+    expect!("Reset brings the default look back", reset == Some((1, captions::DEFAULT_FONT.to_owned())), "{reset:?}");
+
+    open!(clip);
+    with(|a| {
+        (a.full, a.lively, a.mouse) = (true, true, (100.0, 300.0));
+        let _ = draw::render(a, None);
+    });
+    let hidden = with(|a| a.corner.shown).unwrap_or(1.0);
+    for _ in 0..30 {
+        with(|a| {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(a.hwnd, &mut rc);
+            (a.mouse, a.last_move) = ((rc.right as f32 - 2.0, 1.0), Instant::now());
+            let _ = draw::render(a, None);
+        });
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let shown = with(|a| a.corner.shown).unwrap_or(0.0);
+    expect!("the corner is unseen until pointed at", hidden == 0.0 && shown == 1.0, "{hidden} then {shown}");
+    let mut rc = RECT::default();
+    let _ = GetClientRect(h, &mut rc);
+    let corner = LPARAM(((1_i32 << 16) | ((rc.right - 2) & 0xFFFF)) as isize);
+    let start = Instant::now();
+    SendMessageW(h, WM_LBUTTONDOWN, WPARAM(0), corner);
+    let took = start.elapsed();
+    let gone = !IsWindow(h).as_bool() || !IsWindowVisible(h).as_bool();
+    expect!("one press in the corner closes it", gone && took < Duration::from_millis(1500), "gone {gone}, {} ms", took.as_millis());
+
+    resume::restore(own);
+    for (name, value) in settings {
+        if value != 0 || name == "Maximized" || name == "SubOn" {
+            defaults::set_u32(name, value);
+        }
+    }
+    let _ = std::fs::write(report, out);
+    failed
+}
+
 /// Every file in `dir` at the usual display scales and window sizes, with the info panel, the
 /// banner, full screen and each dialog.
 #[cfg(feature = "testhooks")]
@@ -1789,20 +2149,32 @@ unsafe fn layout_test(h: HWND, dir: &Path, report: &Path) -> i32 {
             std::env::set_var("NEGAH_SCALE", k.to_string());
             for (lw, lh) in [(520, 380), (660, 480), (760, 600), (900, 700), (1280, 720), (1536, 864)] {
                 let _ = SetWindowPos(h, None, -20000, 0, (lw as f32 * k) as i32, (lh as f32 * k) as i32, SWP_NOZORDER | SWP_NOACTIVATE);
-                for (info, full, banner, dialog) in [(false, false, false, 0), (true, false, false, 0), (false, false, true, 0), (false, true, false, 0), (false, false, false, 1), (false, false, false, 2), (false, false, false, 3)] {
+                for (info, full, banner, dialog) in [(false, false, false, 0), (true, false, false, 0), (false, false, true, 0), (false, true, false, 0), (false, false, false, 1), (false, false, false, 2), (false, false, false, 3), (false, false, false, 4), (false, false, false, 5), (false, false, false, 6), (false, false, false, 7), (false, true, false, 7), (false, false, false, 8), (false, false, false, 9), (false, true, false, 8), (false, true, false, 9), (false, true, false, 1), (false, true, false, 5), (false, true, false, 6), (false, true, false, 10), (false, false, false, 11), (false, true, false, 11)] {
                     let faults = with(|a| {
                         (a.info, a.full, a.banner, a.film) = (info, full, banner, true);
-                        (a.settings, a.about, a.welcome) = (dialog == 1, dialog == 2, dialog == 3);
-                        a.fly = None;
+                        (a.settings, a.about, a.welcome) = (dialog == 1 || (4..=6).contains(&dialog) || dialog == 11, dialog == 2, dialog == 3);
+                        a.tab = match dialog { 4..=6 => dialog - 3, 11 => 4, _ => 0 };
+                        a.fly = (dialog == 7).then_some(Fly::Subs);
+                        // The two long lists, and the word about the hidden corner.
+                        a.pick = match dialog { 8 => picker::FONT, 9 => picker::TRACK, _ => 0 };
+                        if dialog == 8 && a.families.is_empty() {
+                            a.families = a.gfx.families();
+                        }
+                        a.corner_hint = full.then(|| Instant::now() - Duration::from_secs(1));
+                        a.resumed = a.clip.then(|| (754.0, Instant::now()));
                         // Pointed at, so that whatever appears on hover is checked too.
                         for _ in 0..2 {
                             a.last_move = Instant::now();
                             draw::render(a, None);
                             a.mouse = (a.canvas.left + 2.0, (a.canvas.top + a.canvas.bottom) / 2.0);
+                            // The tools of the top left corner, out at once.
+                            if dialog == 10 {
+                                (a.mouse, a.lively) = ((4.0, 4.0), false);
+                            }
                         }
                         let mut rc = RECT::default();
                         let _ = GetClientRect(a.hwnd, &mut rc);
-                        let faults = layout_faults(a, rc.right as f32, rc.bottom as f32, dialog > 0);
+                        let faults = layout_faults(a, rc.right as f32, rc.bottom as f32, dialog > 0 && dialog != 10);
                         a.mouse = (-1.0, -1.0);
                         faults
                     })
@@ -2367,6 +2739,37 @@ unsafe fn playtest(h: HWND, file: &Path, report: &Path) -> i32 {
         watch(h, &mut msg, 1500);
         out += &format!("info back at normal speed{}\n", pace());
     }
+
+    // The arrow keys: a jump through a video filling the screen, the next file in a window.
+    let press = |vk: VIRTUAL_KEY| {
+        SendMessageW(h, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+    };
+    // The app's own UI timer, which takes the jump note down while a video is paused.
+    SetTimer(h, TIMER_UI, 400, None);
+    let saved = with(|a| a.step).unwrap_or(5);
+    with(|a| (a.full, a.step, a.jump) = (true, 3, None));
+    player!(v => { v.set_loop(false); v.set_rate(1.0); if v.playing() { v.toggle() } v.seek(0.2) });
+    watch(h, &mut msg, 800);
+    for (name, vk, want) in [("right arrow jumps on", VK_RIGHT, 3.2), ("left arrow jumps back", VK_LEFT, 0.2), ("a jump stops at the start", VK_LEFT, 0.0)] {
+        press(vk);
+        watch(h, &mut msg, 800);
+        let (at, to) = (state().0, f64::min(want, dur));
+        expect!(name, (at - to).abs() < 0.5, "{at:.2}, wanted {to:.2}");
+    }
+    with(|a| a.jump = None);
+    press(VK_RIGHT);
+    press(VK_RIGHT);
+    let shown = with(|a| a.jump.map(|j| j.0)).flatten();
+    watch(h, &mut msg, 800);
+    let (at, to) = (state().0, f64::min(6.0, dur));
+    expect!("two quick presses add up", shown == Some(6) && (at - to).abs() < 0.5, "shown {shown:?}, at {at:.2}, wanted {to:.2}");
+    watch(h, &mut msg, 800);
+    expect!("the jump note goes away", with(|a| a.jump.is_none()).unwrap_or(false), "after 1.6 s");
+    with(|a| (a.full, a.step, a.files, a.index) = (false, saved, vec![file.to_path_buf(); 2], 0));
+    press(VK_RIGHT);
+    watch(h, &mut msg, 400);
+    let index = with(|a| a.index).unwrap_or(9);
+    expect!("the arrow in a window is the next file", index == 1, "file {index}");
 
     let _ = std::fs::write(report, out);
     failed

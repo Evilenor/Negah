@@ -27,6 +27,14 @@ Open with, Show in Explorer and Uninstall are removed, including their shortcuts
 from screenshots, recording and screen sharing. JPG, PNG, WebP and GIF copies are saved without location,
 camera, date, text or trailing data. Turning it off takes two deliberate clicks.
 
+## Videos and subtitles
+- **Resume** remembers where up to 200 videos were left. An entry is a salted hash of the file's size and
+  its first and last 64 KB, plus a number of seconds: no name, path or date. The list is encrypted for your
+  Windows account. Settings, then **Video**, turns it off and erases it; Maximum privacy does not look anything up in it or
+  add to it. A program running as you, holding the same file, could still tell that you watched it.
+- Subtitles are read on your PC and not copied or kept. A font file you pick for them is remembered by
+  its path in `Software\Negah`.
+
 ## FFmpeg
 Optional and not bundled. It is looked for only in `codecs\` beside the app, the WinGet links folder and
 Program Files, never on `PATH`. It receives an open read-only file rather than a path, may use only pipes,
@@ -35,7 +43,8 @@ writable by your own user account.
 
 ## What Negah changes on your PC
 All under `HKEY_CURRENT_USER`: `Software\Negah` (settings), file-type registrations, the *Edit with Negah*
-menu entry, hiding the Photos menu entry, and an exclusion from Windows Error Reporting. **Uninstall** in
+menu entry, the *Open with Negah* and *Open privately with Negah* entries (added at the first start;
+**Settings**, then **Windows**, chooses which appear or removes them), hiding the Photos menu entry, and an exclusion from Windows Error Reporting. **Uninstall** in
 Settings reverts them. Optional Explorer previews also install a DLL in `Program Files\Negah`
 (administrator permission).
 

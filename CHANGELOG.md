@@ -2,6 +2,22 @@
 
 All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org).
 
+## [2.1.0]
+
+See the [release notes](docs/release-notes/v2.1.0.md).
+
+### Added
+- Subtitles from inside MKV, WebM, MP4, MOV and TS/M2TS files or from a file beside the video, as text
+  or pictures, with any Windows font or your own font file and a look you choose.
+- Videos over a minute carry on where you stopped.
+- In full screen: arrow keys skip, a hidden button at the top right closes at once, and hidden tools wait
+  at the top left.
+- **Open with Negah** and **Open privately with Negah** in Explorer's right-click menu, for one file or
+  many as a playlist.
+
+### Changed
+- Settings are redesigned, with pages for General, Video, Subtitles, Keyboard and Windows.
+
 ## [2.0.2]
 
 - Videos no longer show a second set of zoom and full-screen buttons in a window. See the

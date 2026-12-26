@@ -6,7 +6,7 @@
 
 **The private, instant replacement for Windows Photos, written in pure Rust.**<br>
 A photo and video viewer for Windows 11 with a real editor built in: one-click Enhance, object removal and more.<br>
-No telemetry, no history of what you open, online only when you ask.
+No telemetry, no list of the files you open, online only when you ask.
 
 [![Release](https://img.shields.io/github/v/release/Evilenor/Negah?style=flat-square&color=000)](https://github.com/Evilenor/Negah/releases/latest)
 ![Windows 11](https://img.shields.io/badge/Windows-11%20x64-000?style=flat-square)
@@ -28,7 +28,7 @@ No telemetry, no history of what you open, online only when you ask.
 
 ## Why Negah
 
-**Private by design.** Nothing about you or your files is sent anywhere. Negah goes online only when you check for updates or accept one, and `negah.exe` imports no networking library: Windows’ own is loaded at that click. It keeps no list of the files you opened, writes no crash dumps, and does not add its thumbnails to the Windows thumbnail cache.
+**Private by design.** Nothing about you or your files is sent anywhere. Negah goes online only when you check for updates or accept one, and `negah.exe` imports no networking library: Windows’ own is loaded at that click. It keeps no list of the files you opened, writes no crash dumps, and does not add its thumbnails to the Windows thumbnail cache. Resuming a video keeps only an encrypted fingerprint and a time, never a name, and one switch turns it off.
 
 **Instant.** A native executable under 10 MB (about a 4 MB download) with no runtime to load. Neighbouring pictures are decoded ahead, so the arrow keys flip without waiting.
 
@@ -37,6 +37,8 @@ No telemetry, no history of what you open, online only when you ask.
 **Opens almost anything.** Common and modern image formats, camera RAW, vector SVG and dozens of video containers, in one window.
 
 **Built for moving pictures.** Pause any GIF, APNG or animated WebP and walk it one frame at a time, forwards or backwards. Short silent videos get the same controls (needs FFmpeg).
+
+**A real video player.** Subtitles from inside the file or beside it, in any language, in your own font, size and colour. Videos carry on where you stopped, and in full screen the arrow keys skip. Someone walking in? A hidden button waits in the top-right corner of full screen: move the pointer there, click, and everything is gone. The top-left corner of full screen holds the tools: settings, the subtitle look, open a file, fill the screen (Z), and pause and minimize (B).
 
 **Consistent viewing.** Every file fits the window, small or huge. One key shows real pixels.
 
@@ -85,7 +87,7 @@ More editing tools and refinements are coming in the next releases. Ideas are we
 
 ## Replace Windows Photos
 
-1. Run `negah.exe`. The welcome page has **Set as default** (later: **⋯ → Settings → Set as default**).
+1. Run `negah.exe`. The welcome page has **Set as default** (later: **⋯ → Settings → Set as default**). Negah also adds **Open with Negah** and **Open privately with Negah** to Explorer's right-click menu (select several files for one playlist); **Settings → Windows** chooses which of the two appear, on photos, videos or both, or removes them. In the standard Windows 11 menu they are under **Show more options**.
 2. Windows shows its Default apps page for Negah: pick it for the picture and video types you want.
 
 Negah covers the everyday jobs: viewing, zoom, slideshow, crop and straighten, adjustments and filters, markup, resize, print and copying the text in a picture. It does not have a photo library, cloud sync, AI generation tools or video trimming. Windows Photos stays installed, so you can switch back at any time.
@@ -127,20 +129,22 @@ FFmpeg is not bundled. Negah runs it in a restricted process: low integrity, mem
 | Images via Windows codecs | HEIC/HEIF, AVIF (install the matching Microsoft Store extension if missing) |
 | Camera RAW via Windows codecs | DNG, CR2, CR3, NEF, NRW, ARW, SRF, SR2, RAF, ORF, RW2, PEF, SRW |
 | Video | MP4, MKV, WebM, MOV, AVI, WMV, M4V, 3GP, MPG, TS/M2TS, OGV, FLV, VOB, MXF, RM and more (some need FFmpeg) |
+| Subtitles | SRT, WebVTT, ASS/SSA, SAMI, TTML, SBV, MicroDVD, MPL2, and picture subtitles (Blu-ray, DVD). From files, or from inside MKV, WebM, MP4, MOV and TS/M2TS (DVB too). Not read: teletext, broadcast closed captions, tracks inside AVI and other containers |
 
 ## Keyboard
 
 | Key | Action | Key | Action |
 |---|---|---|---|
-| ← → | Previous / next (step frames when an animation is paused) | Space, K | Play / pause |
+| ← → | Previous / next (step paused animations; skip in full-screen video) | Space, K | Play / pause |
 | Wheel, + − | Zoom | , . | Previous / next frame |
-| 0 / 1 | Fit to window / actual size | J / L | Back / forward 10 s |
+| 0 / 1 | Fit to window / actual size | J / L | Back / forward (5 s, adjustable) |
 | F, F11, Enter | Full screen | ↑ ↓, M | Volume, mute |
-| E / C | Edit / crop | R / H | Rotate / flip |
+| E / C | Edit / crop (on a video, C is subtitles) | R / H | Rotate / flip |
 | I / T | Info / filmstrip | F5 | Slideshow |
 | F2 / Del | Rename / move to Recycle Bin | Ctrl+O / Ctrl+S | Open / save a copy |
 | Ctrl+C / Ctrl+Shift+C | Copy / copy path | Ctrl+P | Print |
 | F1 | About, updates, support | Esc | Close panel or window |
+| PgUp / PgDn | Previous / next file | [ / ] | Subtitles earlier / later |
 
 ## Privacy and security
 

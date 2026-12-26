@@ -53,6 +53,12 @@ pub fn run(hwnd: HWND, kind: Kind, work: impl FnOnce() -> Apply + Send + 'static
     });
 }
 
+/// A part of the result of work that is still going on.
+pub fn send(window: isize, apply: Apply) {
+    done().push(apply);
+    post(window);
+}
+
 fn done() -> MutexGuard<'static, Vec<Apply>> {
     DONE.lock().unwrap_or_else(|e| e.into_inner())
 }

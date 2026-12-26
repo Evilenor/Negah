@@ -251,6 +251,18 @@ impl App {
     }
 
     pub fn type_char(&mut self, code: u32) {
+        // A list on screen takes the letters as its search.
+        if self.pick != 0 {
+            match char::from_u32(code) {
+                _ if code == 8 => {
+                    self.find.pop();
+                }
+                Some(c) if !c.is_control() && self.find.chars().count() < 40 => self.find.push(c),
+                _ => return,
+            }
+            self.pick_scroll = 0.0;
+            return;
+        }
         if code == 8 {
             return self.edit_field(Field::backspace);
         }

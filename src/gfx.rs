@@ -1,5 +1,5 @@
 //! GPU device, flip-model swapchain and a small drawing API on top of Direct2D.
-use crate::theme::{alpha, Color, PINK, PINK_DEEP, PINK_LIGHT, WHITE};
+use crate::{captions::Mark, theme::{alpha, rgb, Color, BLACK, PINK, PINK_DEEP, PINK_LIGHT, WHITE}};
 use std::{cell::RefCell, collections::HashMap};
 use windows::{
     core::*,
@@ -44,6 +44,35 @@ pub enum Align {
     Right,
 }
 
+/// How one block of subtitle words is written.
+pub struct Caption<'a> {
+    pub size: f32,
+    pub font: &'a str,
+    /// A font file the person picked; empty for an installed family.
+    pub file: &'a str,
+    pub bold: bool,
+    pub locale: &'a str,
+    pub color: Color,
+    /// 0 outline, 1 shade, 2 solid box.
+    pub back: u32,
+    /// Where the words hang in their area: 0 left or top, 1 middle, 2 right or bottom.
+    pub across: u8,
+    pub down: u8,
+    pub marks: &'a [Mark],
+}
+
+/// The English name of a font family.
+unsafe fn family_name(names: &IDWriteLocalizedStrings) -> Result<String> {
+    let (mut i, mut there) = (0, BOOL(0));
+    names.FindLocaleName(w!("en-us"), &mut i, &mut there)?;
+    if !there.as_bool() {
+        i = 0;
+    }
+    let mut buf = vec![0u16; names.GetStringLength(i)? as usize + 1];
+    names.GetString(i, &mut buf)?;
+    Ok(String::from_utf16_lossy(&buf[..buf.len() - 1]))
+}
+
 pub struct Gfx {
     /// Corner radius multiplier of the current theme.
     pub corner: f32,
@@ -55,6 +84,8 @@ pub struct Gfx {
     brush: ID2D1SolidColorBrush,
     formats: RefCell<HashMap<(u32, bool, bool), IDWriteTextFormat>>,
     pub size: (u32, u32),
+    /// The last font file opened, with its collection and the family inside.
+    own: RefCell<Option<(String, Option<(IDWriteFontCollection, String)>)>>,
     /// The heart on a 24-unit grid, and its pink fill.
     heart: ID2D1PathGeometry1,
     rose: ID2D1LinearGradientBrush,
@@ -126,7 +157,7 @@ impl Gfx {
         let stops = rt.CreateGradientStopCollection(&[stop(0.0, PINK_LIGHT), stop(0.5, PINK), stop(1.0, PINK_DEEP)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
         let across = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: 5.0, y: 3.0 }, endPoint: D2D_POINT_2F { x: 19.0, y: 21.0 } };
         let rose = rt.CreateLinearGradientBrush(&across, None, &stops)?;
-        let mut g = Gfx { corner: 1.0, d3d, dc, swap, target: None, dw, brush, formats: Default::default(), size: (w.max(1), h.max(1)), heart, rose };
+        let mut g = Gfx { corner: 1.0, d3d, dc, swap, target: None, dw, brush, formats: Default::default(), own: Default::default(), size: (w.max(1), h.max(1)), heart, rose };
         g.bind_target()?;
         Ok(g)
     }
@@ -201,6 +232,10 @@ impl Gfx {
         self.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pbgra.as_ptr() as _), w * 4, &props)
     }
 
+    /// Draws a bitmap stretched into `r`.
+    pub unsafe fn image(&self, b: &ID2D1Bitmap1, r: Rect) {
+        self.dc.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+    }
     unsafe fn paint(&self, c: Color) -> &ID2D1SolidColorBrush {
         self.brush.SetColor(&c);
         &self.brush
@@ -354,6 +389,144 @@ impl Gfx {
                 self.line(x0 + half, y0 + half, x1 + half, y1 + half, c, w);
             }
         }
+    }
+
+    unsafe fn open_font(&self, file: &str) -> Result<Option<(IDWriteFontCollection, String)>> {
+        let factory: IDWriteFactory5 = self.dw.cast()?;
+        let reference = self.dw.CreateFontFileReference(&HSTRING::from(file), None)?;
+        let builder = factory.CreateFontSetBuilder()?;
+        builder.AddFontFile(&reference)?;
+        let set = builder.CreateFontSet()?;
+        let collection: IDWriteFontCollection = factory.CreateFontCollectionFromFontSet(&set)?.cast()?;
+        if collection.GetFontFamilyCount() == 0 {
+            return Ok(None);
+        }
+        let name = family_name(&collection.GetFontFamily(0)?.GetFamilyNames()?)?;
+        Ok(Some((collection, name)))
+    }
+
+    /// The collection holding a font file of the person's, opened once.
+    unsafe fn own_font(&self, file: &str) -> Option<(IDWriteFontCollection, String)> {
+        if let Some((_, found)) = self.own.borrow().as_ref().filter(|o| o.0 == file) {
+            return found.clone();
+        }
+        let found = self.open_font(file).ok().flatten();
+        *self.own.borrow_mut() = Some((file.to_owned(), found.clone()));
+        found
+    }
+
+    /// The family a font file holds; None when it is not a usable font.
+    pub unsafe fn family_of(&self, file: &str) -> Option<String> {
+        self.own.borrow_mut().take();
+        self.own_font(file).map(|f| f.1)
+    }
+
+    /// The font families installed in Windows, by name.
+    pub unsafe fn families(&self) -> Vec<String> {
+        let mut all = None;
+        if self.dw.GetSystemFontCollection(&mut all, false).is_err() {
+            return Vec::new();
+        }
+        let Some(all) = all else { return Vec::new() };
+        let name = |i| {
+            let family = all.GetFontFamily(i).ok()?;
+            let name = family_name(&family.GetFamilyNames().ok()?).ok()?;
+            // Fonts of icons and signs cannot write words.
+            let signs = family.GetFont(0).is_ok_and(|f| f.IsSymbolFont().as_bool()) || name.ends_with("Icons") || name.ends_with("Assets");
+            (!signs).then_some(name)
+        };
+        let mut names: Vec<String> = (0..all.GetFontFamilyCount()).filter_map(name).collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        names
+    }
+
+    /// A few letters in an installed family, to show what it looks like.
+    pub unsafe fn sample(&self, s: &str, family: &str, r: Rect, size: f32, c: Color) {
+        let family = HSTRING::from(family);
+        let Ok(f) = self.dw.CreateTextFormat(&family, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us")) else { return };
+        let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let u: Vec<u16> = s.encode_utf16().collect();
+        let Ok(layout) = self.dw.CreateTextLayout(&u, &f, (r.right - r.left).max(1.0), (r.bottom - r.top).max(1.0)) else { return };
+        let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        self.dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
+        self.dc.DrawTextLayout(D2D_POINT_2F { x: r.left, y: r.top }, &layout, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        self.dc.PopAxisAlignedClip();
+    }
+
+    /// Subtitle words: wrapped, each line marked with its direction, outlined or on a plate
+    /// so they stay legible on any picture.
+    pub unsafe fn caption(&self, s: &str, area: Rect, look: &Caption) {
+        let weight = if look.bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+        let own = (!look.file.is_empty()).then(|| self.own_font(look.file)).flatten();
+        let family = HSTRING::from(own.as_ref().map_or(look.font, |o| o.1.as_str()));
+        let locale = HSTRING::from(look.locale);
+        let (style, stretch) = (DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL);
+        let format = match &own {
+            Some((collection, _)) => self.dw.CreateTextFormat(&family, collection, weight, style, stretch, look.size, &locale),
+            None => self.dw.CreateTextFormat(&family, None, weight, style, stretch, look.size, &locale),
+        };
+        let Ok(f) = format else { return };
+        let _ = f.SetTextAlignment(match look.across {
+            0 => DWRITE_TEXT_ALIGNMENT_LEADING,
+            2 => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            _ => DWRITE_TEXT_ALIGNMENT_CENTER,
+        });
+        let u: Vec<u16> = s.encode_utf16().collect();
+        let Ok(layout) = self.dw.CreateTextLayout(&u, &f, (area.right - area.left).max(1.0), 8000.0) else { return };
+        let all = u.len() as u32;
+        let range = |m: &Mark| DWRITE_TEXT_RANGE { startPosition: m.from.min(all), length: m.len.min(all.saturating_sub(m.from)) };
+        for m in look.marks {
+            if m.pen.bold {
+                let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range(m));
+            }
+            if m.pen.italic {
+                let _ = layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range(m));
+            }
+            if m.pen.underline {
+                let _ = layout.SetUnderline(true, range(m));
+            }
+            if m.pen.strike {
+                let _ = layout.SetStrikethrough(true, range(m));
+            }
+            if m.pen.scale > 0 {
+                let _ = layout.SetFontSize(look.size * f32::from(m.pen.scale) / 100.0, range(m));
+            }
+        }
+        let mut m = DWRITE_TEXT_METRICS::default();
+        if layout.GetMetrics(&mut m).is_err() {
+            return;
+        }
+        let x = area.left.round();
+        let y = match look.down {
+            0 => area.top,
+            1 => (area.top + area.bottom - m.height) / 2.0,
+            _ => area.bottom - m.height,
+        }
+        .round();
+        let size = look.size;
+        let draw = |dx: f32, dy: f32, c: Color| {
+            self.dc.DrawTextLayout(D2D_POINT_2F { x: x + dx, y: y + dy }, &layout, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_NONE);
+        };
+        if look.back == 0 {
+            let o = (size * 0.06).max(1.0);
+            draw(0.0, o * 2.2, alpha(BLACK, 0.45));
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7)] {
+                draw(dx * o, dy * o, alpha(BLACK, 0.92));
+            }
+        } else {
+            let (px, py) = (size * 0.4, size * 0.12);
+            let plate = rect(x + m.left - px, y + m.top - py, m.width + 2.0 * px, m.height + 2.0 * py);
+            self.round(plate, size * 0.2, alpha(BLACK, if look.back == 1 { 0.55 } else { 0.95 }));
+        }
+        // The file's colours go on only now, so the outline stays black.
+        for mark in look.marks {
+            let Some(colour) = mark.pen.colour else { continue };
+            if let Ok(brush) = self.dc.CreateSolidColorBrush(&rgb(colour), None) {
+                let _ = layout.SetDrawingEffect(&brush, range(mark));
+            }
+        }
+        self.dc.DrawTextLayout(D2D_POINT_2F { x, y }, &layout, self.paint(look.color), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
     }
 
     /// Real text width, so no control is ever sized by guessing.

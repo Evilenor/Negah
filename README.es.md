@@ -23,8 +23,9 @@ Visor y editor de fotos y vídeos para Windows 11. [♥ Apoyar](https://the-evil
 
 ## Por qué Negah
 
-- **Privado por diseño:** no envía nada sobre ti ni tus archivos; solo se conecta cuando buscas actualizaciones o aceptas una. No guarda historial de archivos abiertos ni volcados de errores.
+- **Privado por diseño:** no envía nada sobre ti ni tus archivos; solo se conecta cuando buscas actualizaciones o aceptas una. No guarda ninguna lista de los archivos abiertos ni volcados de errores. Para reanudar vídeos solo conserva una huella cifrada y el momento, sin nombres, y se puede desactivar.
 - **Abre casi todo:** formatos de imagen comunes y modernos, RAW de cámara, SVG y decenas de contenedores de vídeo.
+- **Un reproductor de verdad:** subtítulos del propio archivo o junto a él, en cualquier idioma, con tu tipo de letra, tamaño y color. Los vídeos continúan donde los dejaste y en pantalla completa las flechas saltan adelante y atrás. ¿Entra alguien? Un botón oculto en la esquina superior derecha lo cierra todo: lleva el puntero allí y haz clic. En la esquina superior izquierda están las herramientas: ajustes, aspecto de los subtítulos, abrir un archivo, llenar la pantalla (Z) y pausar y minimizar (B).
 - **Pensado para imágenes en movimiento:** pausa un GIF, APNG o WebP animado y avanza o retrocede fotograma a fotograma; también clips cortos sin sonido (con FFmpeg).
 - **Tamaño coherente:** todo se ajusta a la ventana; con `1` ves los píxeles reales.
 - **Un editor de verdad, todo local:** Enhance con un clic, eliminación de objetos, corrección de manchas, luz y color, filtros, recorte, anotaciones y tamaño, en tu PC y en Rust puro.
@@ -69,7 +70,7 @@ Las próximas versiones traerán más herramientas y mejoras de edición. Las id
 
 1. Descarga `Negah-<versión>-windows-x64.zip` desde [Releases](https://github.com/Evilenor/Negah/releases/latest).
 2. Descomprímelo en una carpeta que vayas a conservar.
-3. Ejecuta `negah.exe`. La pantalla de bienvenida permite hacerlo tu visor predeterminado y elegir el aspecto (después: **⋯ → Settings → Set as default**).
+3. Ejecuta `negah.exe`. La pantalla de bienvenida permite hacerlo tu visor predeterminado y elegir el aspecto (después: **⋯ → Settings → Set as default**). Negah también añade **Open with Negah** y **Open privately with Negah** al menú contextual del Explorador (selecciona varios archivos para una sola lista de reproducción); en **Settings → Windows** eliges cuáles aparecen (en fotos, vídeos o ambos) o las quitas. En el menú estándar de Windows 11 aparecen en **Show more options**.
 
 El ejecutable aún no está firmado, así que SmartScreen puede advertirte. Comprueba la descarga con `SHA256SUMS.txt` y elige **More info → Run anyway**.
 
@@ -81,7 +82,7 @@ winget install --id Gyan.FFmpeg -e
 
 ## Atajos principales
 
-`← →` anterior/siguiente (fotogramas si la animación está en pausa) · `Espacio` reproducir/pausar · `,` `.` fotograma · `0` ajustar · `1` tamaño real · `F11` pantalla completa · `E` editar · `I` información
+`← →` anterior/siguiente (fotogramas si la animación está en pausa) · `Espacio` reproducir/pausar · `,` `.` fotograma · `0` ajustar · `1` tamaño real · `F11` pantalla completa · `E` editar · `I` información · `C` subtítulos · `[` `]` ajustar su tiempo · `← →` saltan en un vídeo a pantalla completa
 
 ## Privacidad
 

@@ -63,7 +63,7 @@ pub unsafe fn draw(a: &mut App, k: f32, w: f32, h: f32) {
     let left_h = h_default + if a.previews_possible { gap + h_video } else { 0.0 };
     let right_h = h_look + gap + h_private;
     let columns = if wide { left_h.max(right_h) } else { left_h + gap + right_h };
-    let content = 154.0 * k + columns + 124.0 * k;
+    let content = 154.0 * k + columns + 146.0 * k;
 
     let behind = std::mem::replace(&mut a.panel_scroll, a.welcome_scroll);
     let mark = begin_scroll(a, page, content);
@@ -157,7 +157,8 @@ pub unsafe fn draw(a: &mut App, k: f32, w: f32, h: f32) {
     let y = bottom + 18.0 * k;
     pill(a, k, rect((w / 2.0 - 110.0 * k).round(), y, 220.0 * k, 40.0 * k), "Start using Negah", Cmd::Welcome, true);
     a.gfx.text("\u{2190} \u{2192} browse  \u{b7}  Wheel zoom  \u{b7}  E edit  \u{b7}  Space play  \u{b7}  F11 full screen", rect(0.0, y + 50.0 * k, w, 18.0 * k), 12.0 * k, a.theme.text3, Align::Center);
-    a.gfx.text("All of this is also in Settings, under the \u{2026} menu.", rect(0.0, y + 72.0 * k, w, 18.0 * k), 12.0 * k, a.theme.text3, Align::Center);
+    a.gfx.text("In full screen, the hidden top-right corner closes Negah at once.", rect(0.0, y + 72.0 * k, w, 18.0 * k), 12.0 * k, a.theme.text2, Align::Center);
+    a.gfx.text("All of this is also in Settings, under the \u{2026} menu.", rect(0.0, y + 94.0 * k, w, 18.0 * k), 12.0 * k, a.theme.text3, Align::Center);
 
     end_scroll(a, k, page, content, mark);
     a.welcome_scroll = std::mem::replace(&mut a.panel_scroll, behind);

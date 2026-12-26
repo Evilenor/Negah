@@ -16,6 +16,7 @@ fn describe(c: Cmd) -> (u16, &'static str, &'static str, &'static str) {
         Cmd::Fit => (0xE9A6, "Fit to window", "0", "Fit to window (0)"),
         Cmd::Speed => (0xEC57, "Change playback speed", "", "Playback speed"),
         Cmd::Loop => (0xE8EE, "Repeat", "", "Repeat"),
+        Cmd::Menu(Fly::Subs) => (0xE7F0, "Subtitles", "C", "Subtitles (C)"),
         _ => (0, "", "", ""),
     }
 }
@@ -494,6 +495,9 @@ fn item(c: Cmd) -> Item {
 
 pub unsafe fn flyout(a: &mut App, k: f32, w: f32, h: f32) {
     let Some(kind) = a.fly else { return };
+    if kind == Fly::Subs {
+        return crate::captions::menu(a, k, w, h);
+    }
     let video = a.clip;
     let has = !a.files.is_empty();
     // A right-click opens at the pointer and offers every action.
@@ -543,6 +547,7 @@ pub unsafe fn flyout(a: &mut App, k: f32, w: f32, h: f32) {
                 Some((0xE946, "About Negah", "F1", Cmd::About)),
             ]);
         }
+        Fly::Subs => {}
         Fly::Zoom => {
             items.push(item(Cmd::Fit));
             for (label, pc) in [("25%", 25), ("50%", 50), ("100%", 100), ("200%", 200), ("400%", 400), ("800%", 800)] {
@@ -644,14 +649,14 @@ pub unsafe fn flyout(a: &mut App, k: f32, w: f32, h: f32) {
 }
 
 /// The raised surface a menu sits on.
-unsafe fn sheet(a: &mut App, k: f32, m: Rect) {
+pub(crate) unsafe fn sheet(a: &mut App, k: f32, m: Rect) {
     a.gfx.round(rect(m.left - 2.0 * k, m.top + 2.0 * k, width(&m) + 4.0 * k, height(&m) + 4.0 * k), 10.0 * k, alpha(BLACK, 0.28));
     a.gfx.round(m, 8.0 * k, a.theme.surface);
     a.gfx.border(m, 8.0 * k, a.theme.stroke, 1.0);
     hit(a, m, Cmd::Block, "");
 }
 
-unsafe fn line(a: &mut App, k: f32, r: Rect, (glyph, label, keys): (u16, &str, &str), lit: bool) {
+pub(crate) unsafe fn line(a: &mut App, k: f32, r: Rect, (glyph, label, keys): (u16, &str, &str), lit: bool) {
     if lit {
         a.gfx.round(r, 4.0 * k, a.theme.hover);
     }
