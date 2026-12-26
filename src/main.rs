@@ -1429,8 +1429,8 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
             finish(install_test(Path::new(&args[1]), arg(2).unwrap_or_default(), Path::new(&args[3])));
         }
         // The whole road against the published release, as if this were an older version.
-        if arg(0) == Some("--livetest") && args.len() >= 3 {
-            finish(live_test(h, arg(1).unwrap_or_default(), Path::new(&args[2])));
+        if arg(0) == Some("--livetest") && args.len() >= 4 {
+            finish(live_test(h, arg(1).unwrap_or_default(), Path::new(&args[2]), PathBuf::from(&args[3])));
         }
         if arg(0) == Some("--updatetest") && args.len() >= 3 {
             let found = update::check_at(arg(1).unwrap_or_default(), "0.0.0");
@@ -1531,7 +1531,8 @@ fn install_test(zip: &Path, version: &str, report: &Path) -> i32 {
 }
 
 #[cfg(feature = "testhooks")]
-unsafe fn live_test(h: HWND, from: &str, report: &Path) -> i32 {
+unsafe fn live_test(h: HWND, from: &str, report: &Path, file: PathBuf) -> i32 {
+    with(|a| a.open(file));
     let found = update::check_at(update::LATEST, from);
     let mut out = format!("check: {found:?}\n");
     with(|a| a.update = found);
@@ -1545,6 +1546,10 @@ unsafe fn live_test(h: HWND, from: &str, report: &Path) -> i32 {
     let end = state();
     out += &format!("after: {end:?}\n");
     let _ = std::fs::write(report, out);
+    // Starts the installed program with the same picture and closes this window.
+    if matches!(end, update::Check::Installed(_)) {
+        run_cmd(h, Cmd::Restart);
+    }
     i32::from(!matches!(end, update::Check::Installed(_)))
 }
 
