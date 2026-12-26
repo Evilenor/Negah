@@ -1,6 +1,6 @@
 //! Application state and commands. Anything that opens a modal loop is returned as `Modal`
 //! so it runs while the state is not borrowed.
-use crate::{export::{self, Format}, field::Field, resize::Resize, decode::{self, Image}, defaults, editor::{self, Editor, ASPECTS, STRAIGHTEN}, gfx::*, loader::*, shell, theme::Theme, video::{self, Engine, Video}, anim, stream, jobs::{self, Kind}, probe, winrt, update::{self, Check}};
+use crate::{export::{self, Format}, field::Field, resize::Resize, decode::{self, Image}, defaults, editor::{self, Editor, ASPECTS, STRAIGHTEN}, gfx::*, loader::*, shell, theme::Theme, video::{self, Engine, Video}, anim, stream, jobs::{self, Kind}, probe, winrt, update::{self, Check}, install};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::Instant};
 use windows::{
     core::*,
@@ -62,7 +62,7 @@ pub enum Cmd {
     Aspect(usize), Filter(usize), ResetSlider(usize), SetAs, ResizeOpen, ResizeCancel, ResizeSave, ResizeLink, ResizeFocus(u8), ResizeDrop(u8), ResizePick(u8), Minimize, Maximize, Close, PlayPause, Back10,
     Fwd10, FrameBack, FrameFwd, Mute, Loop, Speed, Theme(u32), Style(u32), Accent(u32), Corners(u32), SetDefault, DismissBanner, Unregister, Welcome, Previews, Item(usize),
     Escape, Block, Privacy, Undo, Redo, Compare, Auto, Spot(bool), Colour(usize), Marker(bool),
-    About, Support, CheckUpdate, Link(Link),
+    About, Support, CheckUpdate, InstallUpdate, Restart, Link(Link),
 }
 
 /// The fixed addresses the About card opens in the browser.
@@ -303,6 +303,27 @@ impl App {
     }
 
     /// Opens one of the program's own fixed addresses in the browser.
+    /// The download has ended. Installing it is a write, so closing waits for it.
+    fn install_update(&mut self, version: String, got: Option<(Vec<u8>, Vec<u8>)>) {
+        let Some((zip, signature)) = got else {
+            self.update = Check::NotInstalled("The download did not finish.");
+            return;
+        };
+        jobs::run(self.hwnd, Kind::Write, move || {
+            let done = match std::env::current_exe() {
+                Ok(exe) => install::apply(&zip, &signature, &version, &exe),
+                Err(_) => Err("Negah's folder cannot be changed."),
+            };
+            Box::new(move |a: &mut App| match done {
+                Ok(()) => {
+                    a.say(format!("Negah {version} is installed. Restart to use it."));
+                    a.update = Check::Installed(version);
+                }
+                Err(why) => a.update = Check::NotInstalled(why),
+            })
+        });
+    }
+
     fn browse(&mut self, address: &'static str) {
         jobs::run(self.hwnd, Kind::Shell, move || {
             let ok = unsafe { shell::browse(address) };
@@ -1402,8 +1423,29 @@ impl App {
                 Link::Issues => update::ISSUES,
                 Link::Website => update::WEBSITE,
             }),
-            // The one time Negah goes online, and only from here.
-            Cmd::CheckUpdate if self.update != Check::Busy => {
+            // Negah goes online only from these two: a check, and an update agreed to.
+            Cmd::InstallUpdate => {
+                if let Check::Newer(version) = self.update.clone() {
+                    self.update = Check::Downloading(version.clone());
+                    let window = self.hwnd.0 as isize;
+                    jobs::run(self.hwnd, Kind::Work, move || {
+                        let got = update::fetch(&version, window);
+                        Box::new(move |a: &mut App| a.install_update(version, got))
+                    });
+                }
+            }
+            Cmd::Restart => {
+                if self.editor.is_some() || self.resize.is_some() {
+                    self.say("Finish your edit first, then restart");
+                } else {
+                    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(&path).spawn());
+                    if started.is_ok() {
+                        return Some(Modal::Close);
+                    }
+                    self.say("Close Negah and open it again");
+                }
+            }
+            Cmd::CheckUpdate if !matches!(self.update, Check::Busy | Check::Downloading(_) | Check::Installed(_)) => {
                 self.update = Check::Busy;
                 jobs::run(self.hwnd, Kind::Work, || {
                     let found = update::check();

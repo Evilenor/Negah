@@ -615,6 +615,7 @@ version = "2.0.1"
 dependencies = [
  "image",
  "jxl-oxide",
+ "miniz_oxide 0.8.9",
  "resvg",
  "windows",
  "windows-core",

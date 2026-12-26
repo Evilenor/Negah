@@ -1,6 +1,6 @@
 //! Immediate-mode Fluent UI. Every control registers its hit box as it is drawn,
 //! so what you see and what you click can never drift apart. All sizes are physical pixels.
-use crate::{app::*, chrome::*, decode, editor, gfx::*, theme::*, update::Check};
+use crate::{app::*, chrome::*, decode, editor, gfx::*, theme::*, update::{self, Check}};
 use windows::{
     Foundation::Numerics::Matrix3x2,
     Win32::{
@@ -722,7 +722,7 @@ unsafe fn settings(a: &mut App, k: f32, w: f32, h: f32) {
     }
     crate::chrome::end_scroll(a, k, view, content, mark);
     a.settings_scroll = std::mem::replace(&mut a.panel_scroll, behind);
-    a.gfx.text("Negah works on this PC. It goes online only when you check for updates.", rect(x, r.bottom - 32.0 * k, iw, 22.0 * k), 12.0 * k, a.theme.text3, Align::Left);
+    a.gfx.text("Negah works on this PC. It goes online only when you ask about updates.", rect(x, r.bottom - 32.0 * k, iw, 22.0 * k), 12.0 * k, a.theme.text3, Align::Left);
 }
 
 /// The About card: what this is, whether it is up to date, where it lives and how to
@@ -763,15 +763,21 @@ unsafe fn about(a: &mut App, k: f32, w: f32, h: f32) {
     a.gfx.text("The name is Persian for \u{201c}a look\u{201d}.", rect(x, y, iw, 18.0 * k), 12.0 * k, a.theme.text2, Align::Center);
     y += 32.0 * k;
 
-    let (head, note, action): (String, &str, Option<(&str, Cmd, bool)>) = if a.private {
-        ("Updates".into(), "Off while Maximum privacy is on.", None)
+    let (head, note, action): (String, String, Option<(&str, Cmd, bool)>) = if a.private {
+        ("Updates".into(), "Off while Maximum privacy is on.".into(), None)
     } else {
         match &a.update {
-            Check::Idle => ("Updates".into(), "Goes online only when you ask.", Some(("Check for updates", Cmd::CheckUpdate, true))),
-            Check::Busy => ("Checking GitHub\u{2026}".into(), "One request, nothing about you.", None),
-            Check::Current => ("You're up to date".into(), "This is the newest release.", Some(("Check again", Cmd::CheckUpdate, false))),
-            Check::Newer(v) => (format!("Version {v} is available"), "Get it from the releases page.", Some(("Download", Cmd::Link(Link::Releases), true))),
-            Check::Failed => ("Could not check".into(), "GitHub did not answer.", Some(("Try again", Cmd::CheckUpdate, false))),
+            Check::Idle => ("Updates".into(), "Goes online only when you ask.".into(), Some(("Check for updates", Cmd::CheckUpdate, true))),
+            Check::Busy => ("Checking GitHub\u{2026}".into(), "One request, nothing about you.".into(), None),
+            Check::Current => ("You're up to date".into(), "This is the newest release.".into(), Some(("Check again", Cmd::CheckUpdate, false))),
+            Check::Newer(v) => (format!("Version {v} is available"), "Download and install it now?".into(), Some(("Update now", Cmd::InstallUpdate, true))),
+            Check::Downloading(v) => {
+                let percent = update::PERCENT.load(std::sync::atomic::Ordering::Relaxed);
+                (format!("Downloading {v}\u{2026}"), format!("{percent}%  \u{b7}  verified before it is installed"), None)
+            }
+            Check::Installed(v) => (format!("Version {v} is installed"), "Restart Negah to use it.".into(), Some(("Restart", Cmd::Restart, true))),
+            Check::NotInstalled(why) => ("Not updated".into(), (*why).into(), Some(("Download", Cmd::Link(Link::Releases), true))),
+            Check::Failed => ("Could not check".into(), "GitHub did not answer.".into(), Some(("Try again", Cmd::CheckUpdate, false))),
         }
     };
     let card = rect(x, y, iw, 62.0 * k);
@@ -780,7 +786,11 @@ unsafe fn about(a: &mut App, k: f32, w: f32, h: f32) {
     let bw = action.map_or(0.0, |(label, _, _)| a.gfx.measure(label, 14.0 * k, false) + 28.0 * k);
     let tw = iw - bw - 32.0 * k;
     a.gfx.bold(&head, rect(card.left + 14.0 * k, card.top + 10.0 * k, tw, 22.0 * k), 14.0 * k, a.theme.text, Align::Left);
-    a.gfx.text(note, rect(card.left + 14.0 * k, card.top + 32.0 * k, tw, 20.0 * k), 12.0 * k, a.theme.text2, Align::Left);
+    a.gfx.text(&note, rect(card.left + 14.0 * k, card.top + 32.0 * k, tw, 20.0 * k), 12.0 * k, a.theme.text2, Align::Left);
+    if matches!(a.update, Check::Downloading(_)) && !a.private {
+        let done = update::PERCENT.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0;
+        a.gfx.round(rect(card.left + 14.0 * k, card.bottom - 7.0 * k, (iw - 28.0 * k) * done, 3.0 * k), 1.5 * k, a.theme.accent);
+    }
     if let Some((label, cmd, primary)) = action {
         pill(a, k, rect(card.right - bw - 12.0 * k, card.top + 15.0 * k, bw, 32.0 * k), label, cmd, primary);
     }

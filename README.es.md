@@ -23,7 +23,7 @@ Visor y editor de fotos y vídeos para Windows 11. [♥ Apoyar](https://the-evil
 
 ## Por qué Negah
 
-- **Privado por diseño:** no envía nada sobre ti ni tus archivos; solo se conecta cuando pulsas **Check for updates**. No guarda historial de archivos abiertos ni volcados de errores.
+- **Privado por diseño:** no envía nada sobre ti ni tus archivos; solo se conecta cuando buscas actualizaciones o aceptas una. No guarda historial de archivos abiertos ni volcados de errores.
 - **Abre casi todo:** formatos de imagen comunes y modernos, RAW de cámara, SVG y decenas de contenedores de vídeo.
 - **Pensado para imágenes en movimiento:** pausa un GIF, APNG o WebP animado y avanza o retrocede fotograma a fotograma; también clips cortos sin sonido (con FFmpeg).
 - **Tamaño coherente:** todo se ajusta a la ventana; con `1` ves los píxeles reales.
@@ -89,7 +89,7 @@ El modo «Maximum privacy» quita imprimir, compartir, copiar y similares, ocult
 
 ## Actualizaciones y apoyo
 
-Abre **⋯ → About Negah** (o pulsa F1) y elige **Check for updates**. Nada se descarga ni se instala solo.
+Abre **⋯ → About Negah** (o pulsa F1) y elige **Check for updates**. Si hay una versión nueva, Negah pregunta primero; **Update now** la descarga, verifica su firma y la instala, y basta con reiniciar. Nada se descarga sin tu permiso.
 
 Negah es gratuito y de código abierto. Si te resulta útil, puedes apoyarlo con criptomonedas o la moneda que prefieras en la [página de apoyo](https://the-evilenor.vercel.app/support), o pulsando el corazón de la barra de título.
 

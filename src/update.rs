@@ -1,8 +1,14 @@
 //! The only part of Negah that goes online, and only when someone presses "Check for
-//! updates". It asks GitHub where the newest release is and reads the version from that
-//! address: one HEAD request with no account and nothing about the person or their files.
-//! Windows' winhttp.dll is loaded from System32 at that moment.
-use std::{ffi::c_void, ptr};
+//! updates" and then, if they say yes, "Update now". The check is one HEAD request whose
+//! redirect names the newest release; the update downloads that release and its signature.
+//! No account, nothing about the person or their files. Windows' winhttp.dll is loaded
+//! from System32 at that moment.
+use crate::jobs;
+use std::{
+    ffi::c_void,
+    ptr,
+    sync::atomic::{AtomicU32, Ordering},
+};
 use windows::{
     core::{s, w, PCWSTR},
     Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
@@ -14,8 +20,11 @@ pub const ISSUES: &str = "https://github.com/Evilenor/Negah/issues/new/choose";
 pub const WEBSITE: &str = "https://the-evilenor.vercel.app/";
 pub const SUPPORT: &str = "https://the-evilenor.vercel.app/support";
 
+/// How far the download has come, for the About card.
+pub static PERCENT: AtomicU32 = AtomicU32::new(0);
+
 /// GitHub answers this with the page of the newest published release.
-const LATEST: &str = "/Evilenor/Negah/releases/latest";
+pub const LATEST: &str = "/Evilenor/Negah/releases/latest";
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Check {
@@ -25,6 +34,12 @@ pub enum Check {
     Current,
     /// The version of a newer release, digits and dots only.
     Newer(String),
+    /// Agreed to: the newer release is on its way.
+    Downloading(String),
+    /// In place, and in use after a restart.
+    Installed(String),
+    /// Why it could not be installed.
+    NotInstalled(&'static str),
     Failed,
 }
 
@@ -81,6 +96,7 @@ struct Http {
     send: unsafe extern "system" fn(Handle, PCWSTR, u32, *const c_void, u32, u32, usize) -> i32,
     receive: unsafe extern "system" fn(Handle, *mut c_void) -> i32,
     query: unsafe extern "system" fn(Handle, u32, PCWSTR, *mut c_void, *mut u32, *mut u32) -> i32,
+    read: unsafe extern "system" fn(Handle, *mut c_void, u32, *mut u32) -> i32,
     close: unsafe extern "system" fn(Handle) -> i32,
 }
 
@@ -100,6 +116,7 @@ unsafe fn load() -> Option<Http> {
         send: get!("WinHttpSendRequest"),
         receive: get!("WinHttpReceiveResponse"),
         query: get!("WinHttpQueryHeaders"),
+        read: get!("WinHttpReadData"),
         close: get!("WinHttpCloseHandle"),
     })
 }
@@ -113,49 +130,109 @@ impl Drop for Open<'_> {
     }
 }
 
-/// Where https://github.com<path> redirects to. None on any failure or other answer.
-unsafe fn redirect(path: &str) -> Option<String> {
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let http = load()?;
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// A request to github.com over HTTPS, as [session, server, request].
+unsafe fn ask<'a>(http: &'a Http, method: PCWSTR, path: &str) -> Option<[Open<'a>; 3]> {
     let none = PCWSTR::null();
     let agent = wide(concat!("Negah/", env!("CARGO_PKG_VERSION")));
     // 4: the proxy settings of this PC and this user.
-    let session = Open(&http, (http.open)(PCWSTR(agent.as_ptr()), 4, none, none, 0));
+    let session = Open(http, (http.open)(PCWSTR(agent.as_ptr()), 4, none, none, 0));
     if session.1.is_null() {
         return None;
     }
     (http.timeouts)(session.1, 8000, 8000, 8000, 8000);
-    let server = Open(&http, (http.connect)(session.1, w!("github.com"), 443, 0));
+    let server = Open(http, (http.connect)(session.1, w!("github.com"), 443, 0));
     if server.1.is_null() {
         return None;
     }
     let path = wide(path);
     // 0x800000: HTTPS.
-    let request = Open(&http, (http.request)(server.1, w!("HEAD"), PCWSTR(path.as_ptr()), none, none, ptr::null(), 0x80_0000));
-    if request.1.is_null() {
-        return None;
-    }
+    let request = Open(http, (http.request)(server.1, method, PCWSTR(path.as_ptr()), none, none, ptr::null(), 0x80_0000));
+    (!request.1.is_null()).then_some([session, server, request])
+}
+
+unsafe fn send(http: &Http, request: Handle) -> bool {
+    (http.send)(request, PCWSTR::null(), 0, ptr::null(), 0, 0, 0) != 0 && (http.receive)(request, ptr::null_mut()) != 0
+}
+
+/// A numeric header: 19 is the status code, 5 the content length.
+unsafe fn number(http: &Http, request: Handle, which: u32) -> Option<u32> {
+    let (mut value, mut size) = (0u32, 4u32);
+    // 0x20000000: as a number.
+    let ok = (http.query)(request, which | 0x2000_0000, PCWSTR::null(), &mut value as *mut u32 as *mut c_void, &mut size, ptr::null_mut());
+    (ok != 0).then_some(value)
+}
+
+/// Where https://github.com<path> redirects to. None on any failure or other answer.
+unsafe fn redirect(path: &str) -> Option<String> {
+    let http = load()?;
+    let [_session, _server, request] = ask(&http, w!("HEAD"), path)?;
     // Option 63, value 2: do not follow redirects, the address itself is the answer.
     let stay = 2u32;
-    if (http.option)(request.1, 63, &stay as *const u32 as *const c_void, 4) == 0
-        || (http.send)(request.1, none, 0, ptr::null(), 0, 0, 0) == 0
-        || (http.receive)(request.1, ptr::null_mut()) == 0
-    {
+    if (http.option)(request.1, 63, &stay as *const u32 as *const c_void, 4) == 0 || !send(&http, request.1) {
         return None;
     }
-    // 19 | 0x20000000: the status code, as a number.
-    let (mut status, mut size) = (0u32, 4u32);
-    (http.query)(request.1, 19 | 0x2000_0000, none, &mut status as *mut u32 as *mut c_void, &mut size, ptr::null_mut());
-    if status != 301 && status != 302 {
+    if !matches!(number(&http, request.1, 19), Some(301 | 302)) {
         return None;
     }
     // 33: the Location header. The size is in bytes.
     let mut buf = [0u16; 1024];
     let mut size = (buf.len() * 2) as u32;
-    if (http.query)(request.1, 33, none, buf.as_mut_ptr() as *mut c_void, &mut size, ptr::null_mut()) == 0 {
+    if (http.query)(request.1, 33, PCWSTR::null(), buf.as_mut_ptr() as *mut c_void, &mut size, ptr::null_mut()) == 0 {
         return None;
     }
     String::from_utf16(&buf[..(size as usize / 2).min(buf.len())]).ok()
+}
+
+/// A file of a release. GitHub hands these over from another of its addresses, which
+/// WinHTTP follows and never down to plain HTTP. None when it fails, stops short or is
+/// larger than `limit`. With a window, the percentage is reported to it.
+unsafe fn download(path: &str, limit: usize, window: Option<isize>) -> Option<Vec<u8>> {
+    let http = load()?;
+    let [_session, _server, request] = ask(&http, w!("GET"), path)?;
+    if !send(&http, request.1) || number(&http, request.1, 19) != Some(200) {
+        return None;
+    }
+    let total = number(&http, request.1, 5).unwrap_or(0) as usize;
+    if total > limit {
+        return None;
+    }
+    let (mut body, mut chunk) = (Vec::with_capacity(total), vec![0u8; 64 << 10]);
+    loop {
+        let mut n = 0u32;
+        if (http.read)(request.1, chunk.as_mut_ptr() as *mut c_void, chunk.len() as u32, &mut n) == 0 {
+            return None;
+        }
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(chunk.get(..n as usize)?);
+        if body.len() > limit {
+            return None;
+        }
+        if let (Some(window), true) = (window, total > 0) {
+            let percent = (body.len() * 100 / total).min(100) as u32;
+            if PERCENT.swap(percent, Ordering::Relaxed) != percent {
+                jobs::post(window);
+            }
+        }
+    }
+    (total == 0 || body.len() == total).then_some(body)
+}
+
+/// The zip of release `version` and its signature. Only after the person has said yes.
+pub fn fetch(version: &str, window: isize) -> Option<(Vec<u8>, Vec<u8>)> {
+    // Digits and dots only: nothing else goes into an address.
+    numbers(version)?;
+    PERCENT.store(0, Ordering::Relaxed);
+    let zip = format!("/Evilenor/Negah/releases/download/v{version}/Negah-{version}-windows-x64.zip");
+    unsafe {
+        let signature = download(&format!("{zip}.sig"), 64, None)?;
+        Some((download(&zip, 100 << 20, Some(window))?, signature))
+    }
 }
 
 #[cfg(test)]

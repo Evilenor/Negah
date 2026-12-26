@@ -47,7 +47,7 @@ pub fn blocks(c: Cmd) -> bool {
     matches!(
         c,
         Cmd::Print | Cmd::Share | Cmd::Copy | Cmd::CopyPath | Cmd::ScanText | Cmd::Wallpaper
-            | Cmd::LockScreen | Cmd::SetAs | Cmd::OpenWith | Cmd::Reveal | Cmd::CheckUpdate
+            | Cmd::LockScreen | Cmd::SetAs | Cmd::OpenWith | Cmd::Reveal | Cmd::CheckUpdate | Cmd::InstallUpdate
             // Uninstalling removes the settings, this switch among them.
             | Cmd::Unregister
     )

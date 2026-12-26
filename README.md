@@ -28,7 +28,7 @@ No telemetry, no history of what you open, online only when you ask.
 
 ## Why Negah
 
-**Private by design.** Nothing about you or your files is sent anywhere. Negah goes online only when you press **Check for updates**, and `negah.exe` imports no networking library: Windows’ own is loaded at that click. It keeps no list of the files you opened, writes no crash dumps, and does not add its thumbnails to the Windows thumbnail cache.
+**Private by design.** Nothing about you or your files is sent anywhere. Negah goes online only when you check for updates or accept one, and `negah.exe` imports no networking library: Windows’ own is loaded at that click. It keeps no list of the files you opened, writes no crash dumps, and does not add its thumbnails to the Windows thumbnail cache.
 
 **Instant.** A native executable under 10 MB (about a 4 MB download) with no runtime to load. Neighbouring pictures are decoded ahead, so the arrow keys flip without waiting.
 
@@ -168,7 +168,7 @@ The result is `target\release\negah.exe`. See [CONTRIBUTING.md](CONTRIBUTING.md)
 
 **Does Negah need the internet?** No. Everything works offline.
 
-**How do updates work?** Open **⋯ → About Negah** (or press F1) and choose **Check for updates**. If there is a newer release, Negah links to it. It never downloads or installs anything by itself.
+**How do updates work?** Open **⋯ → About Negah** (or press F1) and choose **Check for updates**. If there is a newer release, Negah asks first; **Update now** downloads it, verifies its signature and installs it, and one restart finishes. Nothing is downloaded without your yes.
 
 **Is it a Windows Photos replacement?** Yes, for viewing and everyday editing. It can take over image and video types and adds *Edit with Negah* to the context menu. See [Replace Windows Photos](#replace-windows-photos).
 

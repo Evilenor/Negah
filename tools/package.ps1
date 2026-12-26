@@ -29,4 +29,7 @@ Compress-Archive "$stage\*" $zip
 Remove-Item $stage -Recurse -Force
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 "$hash  $(Split-Path $zip -Leaf)" | Set-Content "$out\SHA256SUMS.txt" -Encoding ascii
+# The signature lets an installed Negah update itself. Without it, people download by hand.
+if (Test-Path "$env:USERPROFILE\.negah\release-key") { & "$PSScriptRoot\sign.ps1" -Zip $zip -Version $version }
+else { Write-Warning 'no signing key on this PC: this release cannot be installed from inside Negah' }
 Get-ChildItem $out | Select-Object Name, Length

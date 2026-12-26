@@ -1,14 +1,18 @@
 # Privacy
 
 Negah sends nothing about you or your files. It has no telemetry and no accounts, and it goes online only
-when you ask it to check for updates.
+when you ask it to check for updates or to install one.
 
-## The update check
-It happens only when you press **Check for updates** in About. Negah makes one HTTPS request to github.com
-for the newest release of Evilenor/Negah and reads the version from the address GitHub redirects to. The
-request names `Negah/<version>` and carries no identifier, cookie or file information. As with any web
-request, GitHub sees your IP address. It uses your Windows proxy settings. Nothing is downloaded or
-installed, and the button is gone under Maximum privacy. The links in About open in your own browser.
+## Updates
+Nothing happens on its own. When you press **Check for updates** in About, Negah makes one HTTPS request to
+github.com for the newest release of Evilenor/Negah and reads the version from the address GitHub redirects
+to. If there is a newer one, Negah asks before doing anything more. **Update now** downloads that release and
+its signature from GitHub (which serves files from its own download hosts), checks the signature against the
+key built into Negah, and only then replaces `negah.exe` and `negah_thumbs.dll`.
+
+The requests name `Negah/<version>` and carry no identifier, cookie or file information. As with any web
+request, GitHub sees your IP address. Your Windows proxy settings are used. Both buttons are gone under
+Maximum privacy. The links in About open in your own browser.
 
 ## Always on
 - DLLs load only from Windows or the app folder; DLLs from network shares or low-integrity files are refused.

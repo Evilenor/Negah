@@ -29,6 +29,7 @@ mod stream;
 mod theme;
 mod timing;
 mod update;
+mod install;
 mod video;
 mod warm;
 mod welcome;
@@ -1230,10 +1231,17 @@ unsafe fn screenshot(h: HWND, out: &Path, ui: Option<&str>, file: PathBuf) {
                 }
                 a.settings = v == "private-settings";
             }
-            Some(v @ ("about" | "about-new" | "about-private")) => {
+            Some(v @ ("about" | "about-new" | "about-private" | "about-downloading" | "about-ready")) => {
                 (a.about, a.private) = (true, v == "about-private");
                 if v == "about-new" {
                     a.update = update::Check::Newer("2.1.0".into());
+                }
+                if v == "about-downloading" {
+                    update::PERCENT.store(62, std::sync::atomic::Ordering::Relaxed);
+                    a.update = update::Check::Downloading("2.1.0".into());
+                }
+                if v == "about-ready" {
+                    a.update = update::Check::Installed("2.1.0".into());
                 }
             }
             Some("heart") => {
@@ -1374,6 +1382,12 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
     mark("device");
     APP.with(|c| *c.borrow_mut() = Some(app));
     let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    // What an update moved aside last time can go now.
+    std::thread::spawn(|| {
+        if let Ok(exe) = std::env::current_exe() {
+            install::sweep(&exe);
+        }
+    });
 
     #[cfg(feature = "testhooks")]
     {
@@ -1409,6 +1423,14 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
         }
         if arg(0) == Some("--welcometest") && args.len() >= 3 {
             finish(welcome_test(h, PathBuf::from(&args[1]), Path::new(&args[2])));
+        }
+        // Installs a signed release archive into the folder this test build runs from.
+        if arg(0) == Some("--installtest") && args.len() >= 4 {
+            finish(install_test(Path::new(&args[1]), arg(2).unwrap_or_default(), Path::new(&args[3])));
+        }
+        // The whole road against the published release, as if this were an older version.
+        if arg(0) == Some("--livetest") && args.len() >= 3 {
+            finish(live_test(h, arg(1).unwrap_or_default(), Path::new(&args[2])));
         }
         if arg(0) == Some("--updatetest") && args.len() >= 3 {
             let found = update::check_at(arg(1).unwrap_or_default(), "0.0.0");
@@ -1492,6 +1514,38 @@ unsafe fn run(args: &[OsString]) -> Result<()> {
 fn finish(code: i32) -> ! {
     drop(APP.with(|c| c.borrow_mut().take()));
     std::process::exit(code)
+}
+
+#[cfg(feature = "testhooks")]
+fn install_test(zip: &Path, version: &str, report: &Path) -> i32 {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let (Ok(data), Ok(signature)) = (std::fs::read(zip), std::fs::read(format!("{}.sig", zip.display()))) else { return 2 };
+    let mut bad = data.clone();
+    bad[data.len() / 2] ^= 1;
+    let tampered = install::apply(&bad, &signature, version, &exe);
+    let other = install::apply(&data, &signature, "999.0.0", &exe);
+    let done = install::apply(&data, &signature, version, &exe);
+    let same = std::env::current_exe().is_ok_and(|e| e == exe);
+    let _ = std::fs::write(report, format!("tampered: {tampered:?}\nother version: {other:?}\ninstalled: {done:?}\nsame path: {same}\n"));
+    i32::from(!(tampered.is_err() && other.is_err() && done.is_ok() && same))
+}
+
+#[cfg(feature = "testhooks")]
+unsafe fn live_test(h: HWND, from: &str, report: &Path) -> i32 {
+    let found = update::check_at(update::LATEST, from);
+    let mut out = format!("check: {found:?}\n");
+    with(|a| a.update = found);
+    run_cmd(h, Cmd::InstallUpdate);
+    let (mut msg, start) = (MSG::default(), Instant::now());
+    let state = || with(|a| a.update.clone()).unwrap_or(update::Check::Idle);
+    while matches!(state(), update::Check::Downloading(_)) && start.elapsed() < Duration::from_secs(120) {
+        pump(&mut msg);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let end = state();
+    out += &format!("after: {end:?}\n");
+    let _ = std::fs::write(report, out);
+    i32::from(!matches!(end, update::Check::Installed(_)))
 }
 
 /// Plays an animation in the real window for four seconds and reports the frames that
