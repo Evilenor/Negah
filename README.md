@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **2 January 2027:** War started in Iran today. If we don’t publish new updates, please know that my internet has most likely been cut off, or I don’t have access to the internet. The project has not been abandoned.
+
 <div align="center">
 
 <img src="assets/negah.png" width="112" alt="Negah app icon">

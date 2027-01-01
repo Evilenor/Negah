@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **2027年1月2日：** 伊朗今天开战了。如果我们没有发布新的更新，很可能是我的网络被切断了，或者我无法上网。项目并没有被放弃。
+
 <div align="center">
 
 <img src="assets/negah.png" width="112" alt="Negah 图标">

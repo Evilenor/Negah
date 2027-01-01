@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **2 de enero de 2027:** Hoy ha comenzado la guerra en Irán. Si no publicamos nuevas actualizaciones, sepan que lo más probable es que me hayan cortado internet o que no tenga acceso a internet. El proyecto no ha sido abandonado.
+
 <div align="center">
 
 <img src="assets/negah.png" width="112" alt="Icono de Negah">
